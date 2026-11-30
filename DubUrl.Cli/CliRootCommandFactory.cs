@@ -7,9 +7,9 @@ namespace DubUrl.Cli;
 
 internal static class CliRootCommandFactory
 {
-    internal static RootCommand CreateCatalogPublisher(IServiceProvider services, CancellationToken cancellationToken)
+    internal static RootCommand CreateCatalogRoot(IServiceProvider services, CancellationToken cancellationToken)
     {
-        var root = new RootCommand("Prepare connector catalogs for administrator-managed publication.");
+        var root = new RootCommand("Inspect connector catalogs and prepare them for administrator-managed publication.");
         root.Subcommands.Add(ConnectorCatalogCommand.Create(services, cancellationToken));
         return root;
     }

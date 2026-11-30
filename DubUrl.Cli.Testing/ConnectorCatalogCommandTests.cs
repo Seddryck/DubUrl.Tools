@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DubUrl.Application;
@@ -11,6 +12,154 @@ namespace DubUrl.Cli.Testing;
 
 public class ConnectorCatalogCommandTests
 {
+    [TestCase("embedded", "loaded")]
+    [TestCase("file", "loaded")]
+    [TestCase("missing", "unavailable")]
+    [TestCase("invalid", "unavailable")]
+    [TestCase("invalid-local-url", "unavailable")]
+    public async Task List_Catalog_ReportsEffectiveOfficialLocation(string kind, string expectedStatus)
+    {
+        var fixture = Path.GetTempFileName();
+        try
+        {
+            var path = kind switch
+            {
+                "embedded" => null,
+                "missing" => fixture + ".missing",
+                "invalid-local-url" => "https://someone:private-key@example.test/catalog?token=private-query",
+                _ => fixture,
+            };
+            if (kind == "file")
+                await File.WriteAllBytesAsync(fixture, CatalogMetadata());
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ProviderPacks:CatalogPath"] = path,
+                ["ProviderPacks:StorePath"] = fixture + ".store",
+            }).Build();
+
+            var console = new ConsoleCapture();
+            var args = new[] { "catalog", "list", "--json" };
+            await using var services = CliComposition.CreateForCommand(args, console, configuration);
+            Assert.That(services.GetService<ISchemaDocumentService>(), Is.Null);
+            Assert.That(await CliHost.InvokeAsync(args, services), Is.Zero, console.Errors);
+            using var document = JsonDocument.Parse(console.Output);
+            var source = document.RootElement.GetProperty("catalogs").EnumerateArray().Single();
+            Assert.That(source.GetProperty("id").GetString(), Is.EqualTo("official"));
+            Assert.That(source.GetProperty("location").GetString(), Is.EqualTo(kind switch
+            {
+                "embedded" => "embedded",
+                "invalid-local-url" => "unavailable",
+                _ => Path.GetFullPath(path!),
+            }));
+            Assert.That(source.GetProperty("status").GetString(), Is.EqualTo(expectedStatus));
+            if (expectedStatus == "unavailable")
+                Assert.That(source.GetProperty("diagnostic").GetProperty("code").GetString(), Is.EqualTo("connector-source-unavailable"));
+            Assert.That(console.Output + console.Errors, Does.Not.Contain("private-key").And.Not.Contain("private-query"));
+            Assert.That(Directory.Exists(fixture + ".store"), Is.False);
+        }
+        finally { File.Delete(fixture); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task List_Catalog_RedactsRemoteUriAndLoadsMetadataOnly(bool jsonOutput)
+    {
+        var console = new ConsoleCapture();
+        using var handler = new CatalogOnlyHandler(CatalogMetadata());
+        using var http = new HttpClient(handler);
+        var trusted = new TrustedConnectorCatalogs(http);
+        var sources = new ConnectorCatalogSource[]
+        {
+            new()
+            {
+                Id = "company", TrustMode = "unsigned",
+                Uri = new Uri("https://catalog.example:8443/managed/catalog.json?token=private-query#private-fragment"),
+            },
+            new()
+            {
+                Id = "invalid", TrustMode = "unsigned",
+                Uri = new Uri("https://someone:private-key@catalog.example/restricted/catalog.json?token=another-secret#hidden"),
+            },
+            new()
+            {
+                Id = "disabled", TrustMode = "unsigned", Enabled = false,
+                Uri = new Uri("https://catalog.example/disabled.json"),
+            },
+        };
+        await using var services = new ServiceCollection().AddSingleton<ICliConsole>(console)
+            .AddSingleton<Func<CancellationToken, Task<ConnectorArtifactCatalog>>>(_ =>
+                token => trusted.LoadArtifactCatalogAsync(sources, cancellationToken: token)).BuildServiceProvider();
+        var args = jsonOutput ? new[] { "catalog", "list", "--json" } : new[] { "catalog", "list" };
+        Assert.That(await CliHost.InvokeAsync(args, services), Is.Zero, console.Errors);
+        Assert.That(handler.RequestCount, Is.EqualTo(1));
+        Assert.That(console.Output + console.Errors, Does.Not.Contain("token").And.Not.Contain("private-")
+            .And.Not.Contain("someone").And.Not.Contain("another-secret").And.Not.Contain("hidden"));
+        if (jsonOutput)
+        {
+            using var document = JsonDocument.Parse(console.Output);
+            var catalogs = document.RootElement.GetProperty("catalogs").EnumerateArray()
+                .ToDictionary(item => item.GetProperty("id").GetString()!);
+            Assert.That(catalogs["company"].GetProperty("location").GetString(), Is.EqualTo("https://catalog.example:8443/managed/catalog.json"));
+            Assert.That(catalogs["company"].GetProperty("status").GetString(), Is.EqualTo("loaded"));
+            Assert.That(catalogs["invalid"].GetProperty("location").GetString(), Is.EqualTo("https://catalog.example/restricted/catalog.json"));
+            Assert.That(catalogs["invalid"].GetProperty("status").GetString(), Is.EqualTo("unavailable"));
+            Assert.That(catalogs["disabled"].GetProperty("status").GetString(), Is.EqualTo("disabled"));
+        }
+        else
+        {
+            Assert.That(console.Output, Does.Contain("company\thttps://catalog.example:8443/managed/catalog.json\tloaded"));
+            Assert.That(console.Output, Does.Contain("invalid\thttps://catalog.example/restricted/catalog.json\tunavailable"));
+            Assert.That(console.Output, Does.Contain("disabled\thttps://catalog.example/disabled.json\tdisabled"));
+        }
+    }
+
+    [Test]
+    public async Task List_Catalog_ReportsFileUriAsAbsolutePath()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, CatalogMetadata());
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ProviderPacks:OfficialEnabled"] = "false",
+                ["ProviderPacks:Sources:0:Id"] = "enterprise",
+                ["ProviderPacks:Sources:0:Uri"] = new Uri(path).AbsoluteUri,
+                ["ProviderPacks:Sources:0:TrustMode"] = "unsigned",
+            }).Build();
+            var console = new ConsoleCapture();
+            var args = new[] { "catalog", "list" };
+            await using var services = CliComposition.CreateForCommand(args, console, configuration);
+            Assert.That(await CliHost.InvokeAsync(args, services), Is.Zero, console.Errors);
+            Assert.That(console.Output, Does.Contain($"enterprise\t{Path.GetFullPath(path)}\tloaded").And.Not.Contain("embedded"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static byte[] CatalogMetadata()
+    {
+        var entry = new ConnectorDefinition
+        {
+            Provider = "company-connector", Version = "1.0.0", Databases = [new("Example", ["example"])],
+            DubUrlApiRange = "[0.0.0,999.0.0)", Assembly = "connector.dll", ImplementationAssemblies = ["connector.dll"],
+            Driver = "Fixture", TargetFrameworks = ["net8.0"], RuntimeIdentifiers = [],
+            DownloadUri = new Uri("https://packages.example/company-connector.zip"), Sha256 = new string('0', 64),
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(new ProviderPackCatalogDocument(2, [entry]), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    }
+
+    private sealed class CatalogOnlyHandler(byte[] catalog) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            Assert.That(request.RequestUri!.AbsolutePath, Is.EqualTo("/managed/catalog.json"));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(catalog) });
+        }
+    }
+
     [TestCase("sha256", false)]
     [TestCase("sha256", true)]
     [TestCase("unsigned", false)]

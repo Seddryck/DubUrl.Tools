@@ -11,11 +11,20 @@ namespace DubUrl.Cli;
 
 public static class CliComposition
 {
-    /// <summary>Catalog publication and URL construction only need a console.</summary>
     public static ServiceProvider CreateForCommand(string[] args, ICliConsole? console = null, IConfiguration? configuration = null)
-        => args is ["catalog", ..] or ["connection", "new", ..]
+    {
+        if (args is ["catalog", "list", ..])
+        {
+            configuration ??= ReadConfiguration();
+            var services = new ServiceCollection().AddSingleton<ICliConsole>(console ?? new SystemCliConsole());
+            AddCatalogReader(services, configuration, new ProviderPackStore(configuration["ProviderPacks:StorePath"]));
+            return services.BuildServiceProvider();
+        }
+
+        return args is ["catalog", ..] or ["connection", "new", ..]
             ? new ServiceCollection().AddSingleton<ICliConsole>(console ?? new SystemCliConsole()).BuildServiceProvider()
             : CreateDefault(console, configuration);
+    }
 
     public static ServiceProvider CreateDefault(
         ICliConsole? console = null,
@@ -27,11 +36,7 @@ public static class CliComposition
         ICliOAuthSessionFactory? oauthSessionFactory = null)
     {
         console ??= new SystemCliConsole();
-        configuration ??= new ConfigurationBuilder()
-            .SetBasePath(AppContext.BaseDirectory)
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddEnvironmentVariables("DUBURL_")
-            .Build();
+        configuration ??= ReadConfiguration();
 
         var store = new ProviderPackStore(configuration["ProviderPacks:StorePath"]);
         var optionalSchemes = store.Inspect()
@@ -81,17 +86,31 @@ public static class CliComposition
         }
         else
         {
-            var httpClient = new HttpClient();
-            services.AddSingleton(httpClient);
+            AddCatalogReader(services, configuration, store);
             services.AddSingleton(store);
-            services.AddSingleton(_ => CreateTrustedCatalog(configuration, httpClient, store).GetAwaiter().GetResult());
             services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<ConnectorArtifactCatalog>().Packs);
             services.AddSingleton<IConnectorService>(serviceProvider =>
-                new ConnectorService(store, serviceProvider.GetRequiredService<ConnectorArtifactCatalog>(), httpClient,
+                new ConnectorService(store, serviceProvider.GetRequiredService<ConnectorArtifactCatalog>(), serviceProvider.GetRequiredService<HttpClient>(),
                     origin => GetRegistryCredential(configuration, origin)));
             services.AddSingleton<IProviderPackService, ProviderPackService>();
         }
         return services.BuildServiceProvider();
+    }
+
+    private static IConfiguration ReadConfiguration()
+        => new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables("DUBURL_")
+            .Build();
+
+    private static void AddCatalogReader(IServiceCollection services, IConfiguration configuration, ProviderPackStore store)
+    {
+        services.AddSingleton(_ => new HttpClient());
+        services.AddSingleton<Func<CancellationToken, Task<ConnectorArtifactCatalog>>>(serviceProvider =>
+            cancellationToken => CreateTrustedCatalog(configuration, serviceProvider.GetRequiredService<HttpClient>(), store, cancellationToken));
+        services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<Func<CancellationToken, Task<ConnectorArtifactCatalog>>>()
+            (CancellationToken.None).GetAwaiter().GetResult());
     }
 
     internal static System.Net.NetworkCredential? GetRegistryCredential(IConfiguration configuration, Uri origin)
@@ -108,45 +127,64 @@ public static class CliComposition
         return new System.Net.NetworkCredential(userName, token);
     }
 
-    private static Task<ConnectorArtifactCatalog> CreateTrustedCatalog(IConfiguration configuration, HttpClient httpClient, ProviderPackStore store)
+    private static Task<ConnectorArtifactCatalog> CreateTrustedCatalog(IConfiguration configuration, HttpClient httpClient, ProviderPackStore store,
+        CancellationToken cancellationToken)
     {
         ConnectorArtifactCatalog? official = null;
+        ConnectorCatalogLocation? officialLocation = null;
         if (configuration.GetValue("ProviderPacks:OfficialEnabled", true))
         {
-            try { official = CreateProviderPackCatalog(configuration); }
+            var location = "unavailable";
+            try
+            {
+                official = CreateProviderPackCatalog(configuration, out location);
+                officialLocation = new("official", location, "loaded");
+            }
             catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException
                 or System.Text.Json.JsonException or ArgumentException or ConnectorOperationException)
             {
                 // An explicitly configured snapshot never falls back to a different catalog.
-                official = new(new ProviderPackCatalog([])
-                {
-                    Diagnostics = exception is ConnectorArtifactCatalogException artifactError
-                        ? [new("connector-artifact-source-invalid", artifactError.Message)]
-                        : [new("connector-source-unavailable", "Catalog source 'official' could not be loaded or verified.")],
-                });
+                var diagnostic = exception is ConnectorArtifactCatalogException artifactError
+                    ? new ProviderPackDiagnostic("connector-artifact-source-invalid", artifactError.Message)
+                    : new ProviderPackDiagnostic("connector-source-unavailable", "Catalog source 'official' could not be loaded or verified.");
+                official = new(new ProviderPackCatalog([]) { Diagnostics = [diagnostic] });
+                officialLocation = new("official", location, "unavailable", diagnostic);
             }
         }
         return new TrustedConnectorCatalogs(httpClient, Path.Combine(store.RootPath, "catalog-revisions"))
-            .LoadArtifactCatalogAsync(ReadCatalogSources(configuration), official);
+            .LoadArtifactCatalogAsync(ReadCatalogSources(configuration), official, cancellationToken, officialLocation);
     }
 
-    private static ConnectorArtifactCatalog CreateProviderPackCatalog(IConfiguration configuration)
+    private static ConnectorArtifactCatalog CreateProviderPackCatalog(IConfiguration configuration, out string location)
     {
+        location = "unavailable";
         ConnectorArtifactCatalog? snapshot = null;
         var configuredPath = configuration["ProviderPacks:CatalogPath"];
+        if (configuredPath is not null && (configuredPath.Contains("://", StringComparison.Ordinal) || configuredPath.Any(char.IsControl)))
+            throw new InvalidDataException("The configured catalog path must be a local file path.");
         var catalogPath = Path.GetFullPath(GetCatalogPath(configuredPath));
-        if (!string.IsNullOrWhiteSpace(configuredPath) && !File.Exists(catalogPath))
+        var fileExists = File.Exists(catalogPath);
+        var configuredFile = !string.IsNullOrWhiteSpace(configuredPath);
+        if (configuredFile || fileExists)
+            location = catalogPath;
+        if (configuredFile && !fileExists)
             throw new ConnectorOperationException("connector-catalog-missing", "The configured approved connector catalog was not found.");
-        if (File.Exists(catalogPath))
+        if (fileExists)
         {
             using var stream = File.OpenRead(catalogPath);
             snapshot = ConnectorArtifactCatalog.Read(stream);
         }
 
         var configured = ReadConfiguredEntries(configuration).ToArray();
-        if (snapshot is null && configured.Length == 0)
-            return new(BundledProviderCatalog.Create());
-        return snapshot is null ? new(new ProviderPackCatalog(configured)) : snapshot.WithAdditionalEntries(configured);
+        if (snapshot is not null)
+            return snapshot.WithAdditionalEntries(configured);
+        if (configured.Length > 0)
+        {
+            location = "configuration";
+            return new(new ProviderPackCatalog(configured));
+        }
+        location = "embedded";
+        return new(BundledProviderCatalog.Create());
     }
 
     private static IEnumerable<ConnectorCatalogSource> ReadCatalogSources(IConfiguration configuration)

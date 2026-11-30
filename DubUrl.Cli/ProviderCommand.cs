@@ -45,8 +45,12 @@ internal static class ConnectorCommand
                 if (!Uri.TryCreate(result.GetValue(baseUrl), UriKind.Absolute, out var uri))
                     throw new ConnectorOperationException("mirror-url-invalid", "An absolute internal HTTPS archive URL is required.");
                 using var stream = File.OpenRead(result.GetValue(catalog)!);
-                var approved = ProviderPackCatalog.Read(stream);
-                await new ConnectorMirror(services.GetRequiredService<HttpClient>())
+                var approved = ConnectorArtifactCatalog.Read(stream);
+                await new ConnectorMirror(services.GetRequiredService<HttpClient>(), origin =>
+                    {
+                        var configuration = services.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
+                        return configuration is null ? null : CliComposition.GetRegistryCredential(configuration, origin);
+                    })
                     .PrepareAsync(approved, pinned, uri, result.GetValue(output)!, cancellationToken).ConfigureAwait(false);
                 services.GetRequiredService<ICliConsole>().Out.WriteLine("Verified mirror snapshot prepared. Publish archives before publishing its catalog.");
                 return CliExitCodes.Success;
@@ -109,10 +113,20 @@ internal static class ConnectorCommand
             var requested = result.GetValue(connector)
                 ?? throw new InvalidOperationException("A connector ID is required.");
             var service = services.GetRequiredService<IProviderPackService>();
-            var installed = result.GetValue(archive) is { } path
-                ? await service.InstallOfflineAsync(requested, path, cancellationToken).ConfigureAwait(false)
-                : await service.InstallAsync(requested, cancellationToken).ConfigureAwait(false);
             var console = services.GetRequiredService<ICliConsole>();
+            CliProviderPack installed;
+            try
+            {
+                installed = result.GetValue(archive) is { } path
+                    ? await service.InstallOfflineAsync(requested, path, cancellationToken).ConfigureAwait(false)
+                    : await service.InstallAsync(requested, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProviderPackCommandException exception) when (exception.Code == "connector-not-curated")
+            {
+                foreach (var diagnostic in service.CatalogDiagnostics.Where(diagnostic => diagnostic.Code == "connector-artifact-source-invalid"))
+                    console.Error.WriteLine($"{diagnostic.Code}: {diagnostic.Message}");
+                throw;
+            }
             if (result.GetValue(json))
             {
                 console.Out.WriteLine(JsonSerializer.Serialize(new

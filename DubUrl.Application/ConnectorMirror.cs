@@ -9,8 +9,12 @@ public sealed record ConnectorMirrorSelection(string Id, string Version);
 /// <summary>Prepares a new, unpublished directory of immutable archives and a replacement catalog.</summary>
 /// <remarks>The caller must approve the upstream catalog and owns the HTTP client, including authentication.
 /// No catalog or archive is published to a server by this operation.</remarks>
-public sealed class ConnectorMirror(HttpClient httpClient)
+public sealed class ConnectorMirror(HttpClient httpClient, Func<Uri, System.Net.NetworkCredential?>? registryCredentials)
 {
+    private readonly ConnectorArchiveDownload _download = new(httpClient, registryCredentials);
+
+    public ConnectorMirror(HttpClient httpClient) : this(httpClient, null) { }
+
     public async Task PrepareAsync(
         ProviderPackCatalog approvedCatalog,
         IEnumerable<ConnectorMirrorSelection> selections,
@@ -95,9 +99,9 @@ public sealed class ConnectorMirror(HttpClient httpClient)
         var path = Path.Combine(staging, name);
         if (!File.Exists(path))
         {
-            await using var source = await httpClient.GetStreamAsync(entry.DownloadUri, cancellationToken).ConfigureAwait(false);
+            await using var source = await _download.OpenAsync(entry, cancellationToken).ConfigureAwait(false);
             await using (var target = File.Create(path))
-                await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+                await source.Stream.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
             await using var archive = File.OpenRead(path);
             var digest = Convert.ToHexString(await SHA256.HashDataAsync(archive, cancellationToken).ConfigureAwait(false));
             if (!digest.Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -111,7 +115,10 @@ public sealed class ConnectorMirror(HttpClient httpClient)
         try
         {
             using var buffer = new MemoryStream();
-            JsonSerializer.Serialize(buffer, new ProviderPackCatalogDocument(ProviderPackCatalogDocument.CurrentSchemaVersion, entries),
+            var validationEntries = entries.Select(entry => ConnectorArtifactCatalog.IsOci(entry.DownloadUri)
+                ? entry with { DownloadUri = ConnectorArtifactCatalog.AsHttps(entry.DownloadUri!) }
+                : entry).ToArray();
+            JsonSerializer.Serialize(buffer, new ProviderPackCatalogDocument(ProviderPackCatalogDocument.CurrentSchemaVersion, validationEntries),
                 new JsonSerializerOptions(JsonSerializerDefaults.Web));
             buffer.Position = 0;
             ProviderPackCatalog.Read(buffer);

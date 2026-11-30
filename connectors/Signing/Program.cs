@@ -33,7 +33,7 @@ internal static class Program
         if (string.IsNullOrEmpty(password) || File.Exists(args[1]) || Directory.Exists(args[1])) throw new InvalidDataException();
         var (expiry, noExpiration) = ReadExpiry(args);
         var bytes = await File.ReadAllBytesAsync(args[0]);
-        using (var stream = new MemoryStream(bytes)) ProviderPackCatalog.Read(stream);
+        using (var stream = new MemoryStream(bytes)) ConnectorArtifactCatalog.Read(stream);
         using var key = RSA.Create();
         if (args[2] == "-" && !Console.IsInputRedirected) throw new InvalidDataException();
         var pem = args[2] == "-" ? await Console.In.ReadToEndAsync() : await File.ReadAllTextAsync(args[2]);

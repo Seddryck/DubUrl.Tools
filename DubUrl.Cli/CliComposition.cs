@@ -85,10 +85,26 @@ public static class CliComposition
             services.AddSingleton(httpClient);
             services.AddSingleton(store);
             services.AddSingleton(_ => CreateTrustedCatalog(configuration, httpClient, store).GetAwaiter().GetResult());
-            services.AddSingleton<IConnectorService, ConnectorService>();
+            services.AddSingleton<IConnectorService>(serviceProvider =>
+                new ConnectorService(store, serviceProvider.GetRequiredService<ProviderPackCatalog>(), httpClient,
+                    origin => GetRegistryCredential(configuration, origin)));
             services.AddSingleton<IProviderPackService, ProviderPackService>();
         }
         return services.BuildServiceProvider();
+    }
+
+    internal static System.Net.NetworkCredential? GetRegistryCredential(IConfiguration configuration, Uri origin)
+    {
+        var registry = configuration.GetSection("ProviderPacks:Registries").GetChildren()
+            .FirstOrDefault(section => string.Equals(section["Host"], origin.Authority, StringComparison.OrdinalIgnoreCase));
+        if (registry is null)
+            return null;
+        var userName = registry["UserName"];
+        var tokenVariable = registry["TokenEnvironmentVariable"];
+        var token = string.IsNullOrEmpty(tokenVariable) ? null : Environment.GetEnvironmentVariable(tokenVariable);
+        if (string.IsNullOrEmpty(userName) || string.IsNullOrEmpty(token))
+            throw new ConnectorOperationException("connector-oci-authentication", "The configured OCI registry credentials are incomplete.");
+        return new System.Net.NetworkCredential(userName, token);
     }
 
     private static Task<ProviderPackCatalog> CreateTrustedCatalog(IConfiguration configuration, HttpClient httpClient, ProviderPackStore store)
@@ -103,7 +119,9 @@ public static class CliComposition
                 // An explicitly configured snapshot never falls back to a different catalog.
                 official = new ProviderPackCatalog([])
                 {
-                    Diagnostics = [new("connector-source-unavailable", "Catalog source 'official' could not be loaded or verified.")],
+                    Diagnostics = exception is ConnectorArtifactCatalogException artifactError
+                        ? [new("connector-artifact-source-invalid", artifactError.Message)]
+                        : [new("connector-source-unavailable", "Catalog source 'official' could not be loaded or verified.")],
                 };
             }
         }
@@ -121,7 +139,7 @@ public static class CliComposition
         if (File.Exists(catalogPath))
         {
             using var stream = File.OpenRead(catalogPath);
-            entries.AddRange(ProviderPackCatalog.Read(stream).Entries);
+            entries.AddRange(ConnectorArtifactCatalog.Read(stream).Entries);
         }
 
         entries.AddRange(ReadConfiguredEntries(configuration));

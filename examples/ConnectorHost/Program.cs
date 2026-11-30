@@ -8,7 +8,7 @@ if (args.Length != 3)
     return 1;
 }
 using var catalogFile = File.OpenRead(args[0]);
-var catalog = ProviderPackCatalog.Read(catalogFile);
+var catalog = ConnectorArtifactCatalog.Read(catalogFile);
 var store = new ProviderPackStore(args[1]);
 using var http = new HttpClient();
 IConnectorService connectors = new ConnectorService(store, catalog, http);

@@ -34,8 +34,14 @@ public interface IConnectorService
 public sealed class ConnectorService(
     ProviderPackStore store,
     ProviderPackCatalog catalog,
-    HttpClient httpClient) : IConnectorService
+    HttpClient httpClient,
+    Func<Uri, System.Net.NetworkCredential?>? registryCredentials) : IConnectorService
 {
+    private readonly ConnectorArchiveDownload _download = new(httpClient, registryCredentials);
+
+    public ConnectorService(ProviderPackStore store, ProviderPackCatalog catalog, HttpClient httpClient)
+        : this(store, catalog, httpClient, null) { }
+
     public IReadOnlyList<ProviderPackDiagnostic> CatalogDiagnostics => catalog.Diagnostics;
     public ConnectorService(ProviderPackStore store, HttpClient httpClient)
         : this(store, BundledProviderCatalog.Create(), httpClient) { }
@@ -103,20 +109,17 @@ public sealed class ConnectorService(
         return await InstallEntryAsync(entry, archivePath, cancellationToken).ConfigureAwait(false);
     }
 
-    private Task<Stream> OpenArchiveAsync(ConnectorDefinition entry, string? archivePath, CancellationToken cancellationToken)
-    {
-        if (archivePath is not null) return Task.FromResult<Stream>(File.OpenRead(archivePath));
-        var uri = entry.DownloadUri
-            ?? throw new ConnectorOperationException("download-missing", $"Connector '{entry.Provider}' has no download URL.");
-        return httpClient.GetStreamAsync(uri, cancellationToken);
-    }
+    private Task<ArchiveContent> OpenArchiveAsync(ConnectorDefinition entry, string? archivePath, CancellationToken cancellationToken)
+        => archivePath is null
+            ? _download.OpenAsync(entry, cancellationToken)
+            : Task.FromResult(new ArchiveContent(File.OpenRead(archivePath)));
 
     private async Task<ConnectorInfo> InstallEntryAsync(ConnectorDefinition entry, string? archivePath, CancellationToken cancellationToken)
     {
         try
         {
             await using var archive = await OpenArchiveAsync(entry, archivePath, cancellationToken).ConfigureAwait(false);
-            var installed = await store.InstallAsync(entry, archive, cancellationToken).ConfigureAwait(false);
+            var installed = await store.InstallAsync(entry, archive.Stream, cancellationToken).ConfigureAwait(false);
             return ToConnectorInfo(installed, entry);
         }
         catch (ProviderPackException exception)

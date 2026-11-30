@@ -2,9 +2,11 @@ using DubUrl.Application;
 using DubUrl.Core.ProviderPacks;
 using NUnit.Framework;
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DubUrl.Application.Testing;
 
@@ -612,6 +614,168 @@ public class ConnectorServiceTests
             Assert.That(service.List().Single().Active, Is.True);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [TestCase("releases", null, "https://release.example/connectors-v1.0.0/duburl-connector-sqlserver-sqlclient-1.0.0.zip")]
+    [TestCase("releases", "special/sqlserver.zip", "https://release.example/special/sqlserver.zip")]
+    [TestCase("oci", null, "oci://registry.example:5443/v2/mirror/sqlserver-sqlclient")]
+    [TestCase("oci", "mssql", "oci://registry.example:5443/v2/mirror/mssql")]
+    public void ArtifactCatalog_ResolvesTemplatesAndOverrides(string source, string? location, string expected)
+    {
+        var digest = new string('a', 64);
+        if (source == "oci")
+        {
+            expected += $"/manifests/sha256:{digest}";
+            if (location is not null)
+                location += "@sha256:" + digest;
+        }
+
+        var catalog = ReadArtifactCatalog("releases", source, digest, location);
+        Assert.That(catalog.Entries.Single().DownloadUri!.AbsoluteUri, Is.EqualTo(expected));
+    }
+
+    [TestCase("unknown", null, null, "unknown artifact source")]
+    [TestCase("oci", null, null, "ociManifestSha256")]
+    [TestCase("oci", "mssql:latest", null, "pinned manifest")]
+    [TestCase("releases", "../outside.zip", null, "relative archive path")]
+    [TestCase("releases", "https://other.example/pack.zip", null, "relative archive path")]
+    public void ArtifactCatalog_RejectsInvalidSourceData(string source, string? location, string? digest, string message)
+    {
+        var error = Assert.Catch<IOException>(() => ReadArtifactCatalog("releases", source, digest, location));
+        Assert.That(error!.Message, Does.Contain(message));
+    }
+
+    [TestCase("valid")]
+    [TestCase("offline")]
+    [TestCase("manifest-mismatch")]
+    [TestCase("layer-mismatch")]
+    [TestCase("blob-mismatch")]
+    [TestCase("no-fallback")]
+    public async Task Install_OciArtifact_UsesSelectedRegistryAndVerifiesDigests(string scenario)
+    {
+        var root = CreateStorePath();
+        var package = CreatePackage("sqlserver-sqlclient", "1.0.0");
+        var archiveBytes = package.Archive.ToArray();
+        var archiveDigest = package.Entry.Sha256!.ToLowerInvariant();
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            mediaType = "application/vnd.oci.image.manifest.v1+json",
+            artifactType = "application/vnd.duburl.connector.v1",
+            layers = new[] { new { mediaType = "application/zip", digest = "sha256:" + (scenario == "layer-mismatch" ? new string('b', 64) : archiveDigest) } },
+        });
+        var manifestDigest = scenario == "manifest-mismatch" ? new string('a', 64) : Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant();
+        var catalog = ReadArtifactCatalog("oci", null, manifestDigest, null, package.Entry);
+        using var handler = new RegistryHandler(request =>
+        {
+            Assert.That(request.RequestUri!.Authority, Is.EqualTo("registry.example:5443"));
+            if (scenario == "no-fallback")
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+
+            if (request.RequestUri.AbsolutePath == "/token")
+            {
+                Assert.That(request.RequestUri.Query, Does.Contain("repository%3Amirror%2Fsqlserver-sqlclient%3Apull"));
+                Assert.That(request.Headers.Authorization?.Scheme, Is.EqualTo("Basic"));
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"token":"test-pull-token"}""") };
+            }
+
+            var manifestPath = $"/v2/mirror/sqlserver-sqlclient/manifests/sha256:{manifestDigest}";
+            if (request.RequestUri.AbsolutePath == manifestPath)
+            {
+                if (request.Headers.Authorization is null)
+                {
+                    var challenge = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                    challenge.Headers.WwwAuthenticate.ParseAdd("""Bearer realm="https://registry.example:5443/token", service="registry.example" """);
+                    return challenge;
+                }
+                Assert.That(request.Headers.Authorization.Parameter, Is.EqualTo("test-pull-token"));
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
+            }
+
+            Assert.That(request.RequestUri.AbsolutePath, Is.EqualTo($"/v2/mirror/sqlserver-sqlclient/blobs/sha256:{archiveDigest}"));
+            Assert.That(request.Headers.Authorization?.Scheme, Is.EqualTo("Bearer"));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(scenario == "blob-mismatch" ? [1, 2, 3] : archiveBytes),
+            };
+        });
+        using var http = new HttpClient(handler);
+        var store = new ProviderPackStore(root);
+        var service = new ConnectorService(store, catalog, http, _ => new NetworkCredential("fixture", "test"));
+        try
+        {
+            if (scenario == "valid")
+            {
+                Assert.That((await service.InstallAsync("sqlserver-sqlclient")).Active, Is.True);
+                Assert.That(handler.RequestCount, Is.EqualTo(4));
+            }
+            else if (scenario == "offline")
+            {
+                var archivePath = root + ".zip";
+                try
+                {
+                    await File.WriteAllBytesAsync(archivePath, archiveBytes);
+                    Assert.That((await service.InstallOfflineAsync("sqlserver-sqlclient", archivePath)).Active, Is.True);
+                    Assert.That(handler.RequestCount, Is.Zero);
+                }
+                finally { File.Delete(archivePath); }
+            }
+            else
+            {
+                var expected = scenario switch
+                {
+                    "manifest-mismatch" => "connector-oci-manifest-integrity",
+                    "no-fallback" => "connector-download-failed",
+                    _ => "pack-integrity",
+                };
+                var error = await Assert.ThrowsAsync<ConnectorOperationException>(async () => await service.InstallAsync("sqlserver-sqlclient"));
+                Assert.That(error!.Code, Is.EqualTo(expected));
+                Assert.That(store.Inspect(), Is.Empty);
+                Assert.That(handler.RequestCount, Is.EqualTo(scenario switch { "no-fallback" => 1, "blob-mismatch" => 4, _ => 3 }));
+            }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    private static ProviderPackCatalog ReadArtifactCatalog(string defaultSource, string? source, string? digest, string? location, ConnectorDefinition? connector = null)
+    {
+        connector ??= CreateEntry() with { Provider = "sqlserver-sqlclient" };
+        var entry = JsonSerializer.SerializeToNode(connector, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();
+        entry["source"] = source;
+        entry["ociManifestSha256"] = digest;
+        if (source is not null && location is not null)
+            entry["locations"] = new JsonObject { [source] = location };
+        var catalog = JsonNode.Parse("""
+            {
+              "schemaVersion": 2,
+              "sources": {
+                "releases": {
+                  "type": "https-zip",
+                  "baseUrl": "https://release.example/",
+                  "pathTemplate": "connectors-v{version}/duburl-connector-{id}-{version}.zip"
+                },
+                "oci": {
+                  "type": "oci",
+                  "baseRepository": "registry.example:5443/mirror",
+                  "referenceTemplate": "{id}@sha256:{ociManifestSha256}"
+                }
+              }
+            }
+            """)!.AsObject();
+        catalog["defaultSource"] = defaultSource;
+        catalog["entries"] = new JsonArray(entry);
+        using var stream = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(catalog));
+        return ConnectorArtifactCatalog.Read(stream);
+    }
+
+    private sealed class RegistryHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(respond(request));
+        }
     }
 
     private sealed class ArchiveHandler(byte[] bytes, Uri expected) : HttpMessageHandler

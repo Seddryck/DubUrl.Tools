@@ -69,7 +69,9 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception exception) when (IsSourceFailure(exception))
             {
-                diagnostics.Add(new("connector-source-unavailable", $"Catalog source '{source.Id}' could not be loaded or verified."));
+                diagnostics.Add(exception is ConnectorArtifactCatalogException artifactError
+                    ? new("connector-artifact-source-invalid", $"Catalog source '{source.Id}' is invalid. {artifactError.Message}")
+                    : new("connector-source-unavailable", $"Catalog source '{source.Id}' could not be loaded or verified."));
             }
         }
 
@@ -98,7 +100,7 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
         }
         using var stream = new MemoryStream(bytes);
         // Ignore provenance claimed by the document: only the configured source establishes trust.
-        var catalog = ProviderPackCatalog.Read(stream);
+        var catalog = ConnectorArtifactCatalog.Read(stream);
         ValidateConnectorNames(catalog);
         var payloadDigest = signature is null ? null
             : Convert.ToHexString(SHA256.HashData(signature.Payload(bytes))).ToLowerInvariant();

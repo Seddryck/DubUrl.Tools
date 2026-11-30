@@ -5,6 +5,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 
 namespace DubUrl.Cli.Testing;
 
@@ -323,6 +327,178 @@ public class ConnectorCommandTests
             Assert.That(console.StandardOutput, Is.Empty);
             Assert.That(Directory.Exists(root), Is.False);
         });
+    }
+
+    [TestCase("default-release", "releases", null, true, null, "release.example")]
+    [TestCase("explicit-oci", "releases", "oci", true, null, "registry.example")]
+    [TestCase("explicit-zip-only", "oci", "releases", false, null, "release.example")]
+    [TestCase("single-source", null, null, false, null, "release.example")]
+    [TestCase("no-default", null, null, true, "connector-artifact-source-required", "oci, releases")]
+    [TestCase("explicit-without-default", null, "releases", true, null, "release.example")]
+    [TestCase("unknown", "releases", "unknown", true, "connector-artifact-source-unknown", "oci, releases")]
+    [TestCase("oci-zip-only-explicit", "releases", "oci", false, "connector-artifact-source-unavailable", "Available source: releases.")]
+    [TestCase("oci-zip-only-default", "oci", null, false, "connector-artifact-source-unavailable", "Available source: releases.")]
+    [TestCase("oci-download-failure", "releases", "oci", true, "connector-download-failed", "Artifact source: oci.")]
+    [TestCase("offline", null, null, true, null, null)]
+    [TestCase("offline-conflict", "releases", "oci", true, "connector-artifact-source-conflict", "--archive")]
+    public async Task Install_ArtifactSource_SelectsOnlyOneBackendAndReportsActionableErrors(
+        string scenario, string? defaultSource, string? requested, bool hasOci, string? errorCode, string? expected)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "duburl-artifact-selection-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fixture = CreateArtifactCatalog(defaultSource, hasOci, scenario == "single-source");
+            var catalogPath = Path.Combine(root, "connector-catalog.json");
+            var archivePath = Path.Combine(root, "connector.zip");
+            await File.WriteAllBytesAsync(catalogPath, fixture.Catalog);
+            await File.WriteAllBytesAsync(archivePath, fixture.Archive);
+            foreach (var jsonOutput in new[] { false, true })
+            {
+                using var handler = new ArtifactHandler(fixture, scenario == "oci-download-failure");
+                using var http = new HttpClient(handler);
+                var loader = new TrustedConnectorCatalogs(http, Path.Combine(root, "revisions"));
+                var catalog = await loader.LoadArtifactCatalogAsync([
+                    new() { Id = "company", Uri = new Uri(catalogPath), TrustMode = "unsigned" },
+                ]);
+                var store = new ProviderPackStore(Path.Combine(root, jsonOutput ? "json" : "text"));
+                var service = new ProviderPackService(new ConnectorService(store, catalog, http));
+                var console = new TestConsole();
+                await using var services = CliComposition.CreateDefault(console, providerPackService: service);
+                var args = new List<string> { "connector", "install", "sqlserver" };
+                if (requested is not null) args.AddRange(["--artifact-source", requested]);
+                if (scenario is "offline" or "offline-conflict") args.AddRange(["--archive", archivePath]);
+                if (jsonOutput) args.Add("--json");
+
+                var exit = await CliHost.InvokeAsync(args.ToArray(), services);
+
+                if (errorCode is null)
+                {
+                    Assert.That(exit, Is.Zero, console.StandardOutput + console.StandardError);
+                    Assert.That(store.Inspect().Single().Status, Is.EqualTo(ProviderPackStatus.Active));
+                    Assert.That(handler.Hosts, Is.EqualTo(expected switch
+                    {
+                        null => Array.Empty<string>(),
+                        "registry.example" => new[] { expected, expected },
+                        _ => new[] { expected },
+                    }));
+                    continue;
+                }
+
+                Assert.That(exit, Is.EqualTo(CliExitCodes.ProviderOperationFailed));
+                if (jsonOutput)
+                {
+                    using var document = JsonDocument.Parse(console.StandardOutput);
+                    Assert.That(document.RootElement.GetProperty("success").GetBoolean(), Is.False);
+                    var error = document.RootElement.GetProperty("error");
+                    Assert.That(error.GetProperty("code").GetString(), Is.EqualTo(errorCode));
+                    Assert.That(error.GetProperty("message").GetString(), Does.Contain(expected));
+                }
+                else
+                    Assert.That(console.StandardError, Does.Contain(errorCode).And.Contain(expected));
+                Assert.That(store.Inspect(), Is.Empty);
+                Assert.That(handler.Hosts, Is.EqualTo(scenario == "oci-download-failure"
+                    ? new[] { "registry.example" } : Array.Empty<string>()));
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Install_ArtifactSource_UndefinedDefaultRejectsCatalogEvenWithExplicitSource(bool jsonOutput)
+    {
+        var catalogPath = Path.GetTempFileName();
+        var storePath = catalogPath + ".store";
+        try
+        {
+            var fixture = CreateArtifactCatalog("undefined", hasOci: true, singleSource: false);
+            await File.WriteAllBytesAsync(catalogPath, fixture.Catalog);
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ProviderPacks:CatalogPath"] = catalogPath,
+                ["ProviderPacks:StorePath"] = storePath,
+            }).Build();
+            var console = new TestConsole();
+            await using var services = CliComposition.CreateDefault(console, configuration);
+            var args = new List<string> { "connector", "install", "sqlserver", "--artifact-source", "releases" };
+            if (jsonOutput) args.Add("--json");
+            Assert.That(await CliHost.InvokeAsync(args.ToArray(), services), Is.Not.Zero);
+            if (jsonOutput)
+            {
+                using var document = JsonDocument.Parse(console.StandardOutput);
+                var diagnostic = document.RootElement.GetProperty("diagnostics").EnumerateArray().Single();
+                Assert.That(diagnostic.GetProperty("code").GetString(), Is.EqualTo("connector-artifact-source-invalid"));
+                Assert.That(diagnostic.GetProperty("message").GetString(), Does.Contain("defaultSource is undefined"));
+            }
+            else
+                Assert.That(console.StandardError, Does.Contain("defaultSource is undefined").And.Contain("oci, releases"));
+            Assert.That(Directory.Exists(storePath), Is.False);
+        }
+        finally { File.Delete(catalogPath); }
+    }
+
+    private static ArtifactFixture CreateArtifactCatalog(string? defaultSource, bool hasOci, bool singleSource)
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var pack = new ConnectorDefinition
+        {
+            Provider = "sqlserver-sqlclient", Version = "1.0.0", Aliases = ["sqlserver"],
+            DubUrlApiRange = "[0.0.0,999.0.0)", Assembly = "fixture.dll", Driver = "Fixture", DriverAssembly = "fixture.dll",
+            ImplementationAssemblies = ["fixture.dll"], Databases = [new("SQL Server", ["mssql"])],
+            TargetFrameworks = ["net8.0", "net9.0", "net10.0"], RuntimeIdentifiers = [],
+        };
+        using var bytes = new MemoryStream();
+        using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var definition = zip.CreateEntry(ConnectorDefinition.FileName).Open())
+                JsonSerializer.Serialize(definition, pack, options);
+            using var assembly = zip.CreateEntry("fixture.dll").Open();
+            assembly.WriteByte(1);
+        }
+        var archive = bytes.ToArray();
+        var archiveHash = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            mediaType = "application/vnd.oci.image.manifest.v1+json",
+            artifactType = "application/vnd.duburl.connector.v1",
+            layers = new[] { new { mediaType = "application/zip", digest = "sha256:" + archiveHash } },
+        });
+        var digest = Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant();
+        var entry = JsonSerializer.SerializeToNode(pack with { Sha256 = archiveHash }, options)!.AsObject();
+        if (hasOci)
+            entry["ociManifestSha256"] = digest;
+        var sources = JsonNode.Parse("""
+            {
+              "releases": { "type": "https-zip", "baseUrl": "https://release.example/", "pathTemplate": "{id}-{version}.zip" },
+              "oci": { "type": "oci", "baseRepository": "registry.example/connectors", "referenceTemplate": "{id}@sha256:{ociManifestSha256}" }
+            }
+            """)!.AsObject();
+        if (singleSource)
+            sources.Remove("oci");
+        var document = new JsonObject { ["schemaVersion"] = 2, ["sources"] = sources, ["entries"] = new JsonArray(entry) };
+        if (defaultSource is not null)
+            document["defaultSource"] = defaultSource;
+        return new(JsonSerializer.SerializeToUtf8Bytes(document), manifest, archive);
+    }
+
+    private sealed record ArtifactFixture(byte[] Catalog, byte[] Manifest, byte[] Archive);
+
+    private sealed class ArtifactHandler(ArtifactFixture fixture, bool unavailable) : HttpMessageHandler
+    {
+        public List<string> Hosts { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Hosts.Add(request.RequestUri!.Host);
+            return Task.FromResult(unavailable
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(request.RequestUri.AbsolutePath.Contains("/manifests/", StringComparison.Ordinal)
+                        ? fixture.Manifest : fixture.Archive),
+                });
+        }
     }
 
     private sealed class UnavailableHandler : HttpMessageHandler

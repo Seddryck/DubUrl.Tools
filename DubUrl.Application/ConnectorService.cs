@@ -27,17 +27,24 @@ public interface IConnectorService
     IReadOnlyList<ProviderPackDiagnostic> CatalogDiagnostics => [];
     IReadOnlyList<ConnectorInfo> List();
     Task<ConnectorInfo> InstallAsync(string connector, CancellationToken cancellationToken = default);
+    Task<ConnectorInfo> InstallFromSourceAsync(string connector, string artifactSource, CancellationToken cancellationToken = default)
+        => throw new ConnectorOperationException("connector-artifact-source-unknown", "This connector service does not define named artifact sources.");
     Task<ConnectorInfo> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken = default);
     string Uninstall(string connector);
 }
 
 public sealed class ConnectorService(
     ProviderPackStore store,
-    ProviderPackCatalog catalog,
+    ConnectorArtifactCatalog artifactCatalog,
     HttpClient httpClient,
-    Func<Uri, System.Net.NetworkCredential?>? registryCredentials) : IConnectorService
+    Func<Uri, System.Net.NetworkCredential?>? registryCredentials = null) : IConnectorService
 {
+    private readonly ProviderPackCatalog catalog = artifactCatalog.Packs;
     private readonly ConnectorArchiveDownload _download = new(httpClient, registryCredentials);
+
+    public ConnectorService(ProviderPackStore store, ProviderPackCatalog catalog, HttpClient httpClient,
+        Func<Uri, System.Net.NetworkCredential?>? registryCredentials)
+        : this(store, new ConnectorArtifactCatalog(catalog), httpClient, registryCredentials) { }
 
     public ConnectorService(ProviderPackStore store, ProviderPackCatalog catalog, HttpClient httpClient)
         : this(store, catalog, httpClient, null) { }
@@ -84,17 +91,21 @@ public sealed class ConnectorService(
             .ToArray();
     }
 
-    public async Task<ConnectorInfo> InstallAsync(string connector, CancellationToken cancellationToken = default)
-        => await InstallCoreAsync(connector, null, cancellationToken).ConfigureAwait(false);
+    public Task<ConnectorInfo> InstallAsync(string connector, CancellationToken cancellationToken = default)
+        => InstallCoreAsync(connector, null, null, cancellationToken);
+
+    public Task<ConnectorInfo> InstallFromSourceAsync(string connector, string artifactSource, CancellationToken cancellationToken = default)
+        => InstallCoreAsync(connector, null, artifactSource, cancellationToken);
 
     /// <summary>Installs a local archive against the approved catalog without HTTP access or fallback.</summary>
     public Task<ConnectorInfo> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
-        return InstallCoreAsync(connector, archivePath, cancellationToken);
+        return InstallCoreAsync(connector, archivePath, null, cancellationToken);
     }
 
-    private async Task<ConnectorInfo> InstallCoreAsync(string connector, string? archivePath, CancellationToken cancellationToken)
+    private async Task<ConnectorInfo> InstallCoreAsync(string connector, string? archivePath, string? requestedSource,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connector);
         if (cancellationToken.IsCancellationRequested)
@@ -106,7 +117,18 @@ public sealed class ConnectorService(
         if (entry is null)
             throw new InvalidOperationException("The connector catalog returned an empty entry.");
 
-        return await InstallEntryAsync(entry, archivePath, cancellationToken).ConfigureAwait(false);
+        if (archivePath is not null)
+            return await InstallEntryAsync(entry, archivePath, cancellationToken).ConfigureAwait(false);
+
+        var (selected, source) = artifactCatalog.Select(entry, requestedSource);
+        try
+        {
+            return await InstallEntryAsync(selected, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ConnectorOperationException exception) when (source is not null)
+        {
+            throw new ConnectorOperationException(exception.Code, $"{exception.Message} Artifact source: {source}.");
+        }
     }
 
     private Task<ArchiveContent> OpenArchiveAsync(ConnectorDefinition entry, string? archivePath, CancellationToken cancellationToken)

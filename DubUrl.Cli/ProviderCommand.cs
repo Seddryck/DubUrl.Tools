@@ -51,7 +51,7 @@ internal static class ConnectorCommand
                         var configuration = services.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
                         return configuration is null ? null : CliComposition.GetRegistryCredential(configuration, origin);
                     })
-                    .PrepareAsync(approved, pinned, uri, result.GetValue(output)!, cancellationToken).ConfigureAwait(false);
+                    .PrepareAsync(approved.Packs, pinned, uri, result.GetValue(output)!, cancellationToken).ConfigureAwait(false);
                 services.GetRequiredService<ICliConsole>().Out.WriteLine("Verified mirror snapshot prepared. Publish archives before publishing its catalog.");
                 return CliExitCodes.Success;
             }
@@ -106,7 +106,9 @@ internal static class ConnectorCommand
         var command = new Command("install", "Download, verify, install, and activate a curated connector pack for this user.");
         var archive = new Option<string?>("--archive") { Description = "Install this local ZIP against the approved catalog without network access or fallback." };
         command.Arguments.Add(connector);
+        var artifactSource = new Option<string?>("--artifact-source") { Description = "Named artifact source from this connector's catalog." };
         command.Options.Add(archive);
+        command.Options.Add(artifactSource);
         command.Options.Add(json);
         command.SetAction(result => ExecuteSafelyAsync(services, async () =>
         {
@@ -117,13 +119,35 @@ internal static class ConnectorCommand
             CliProviderPack installed;
             try
             {
-                installed = result.GetValue(archive) is { } path
+                var source = result.GetValue(artifactSource);
+                var path = result.GetValue(archive);
+                if (source is not null && path is not null)
+                    throw new ProviderPackCommandException("connector-artifact-source-conflict",
+                        "Use --artifact-source for downloads or --archive for offline installation.", CliExitCodes.ProviderOperationFailed);
+                installed = path is not null
                     ? await service.InstallOfflineAsync(requested, path, cancellationToken).ConfigureAwait(false)
-                    : await service.InstallAsync(requested, cancellationToken).ConfigureAwait(false);
+                    : source is not null
+                        ? await service.InstallFromSourceAsync(requested, source, cancellationToken).ConfigureAwait(false)
+                        : await service.InstallAsync(requested, cancellationToken).ConfigureAwait(false);
             }
-            catch (ProviderPackCommandException exception) when (exception.Code == "connector-not-curated")
+            catch (ProviderPackCommandException exception)
             {
-                foreach (var diagnostic in service.CatalogDiagnostics.Where(diagnostic => diagnostic.Code == "connector-artifact-source-invalid"))
+                var diagnostics = exception.Code == "connector-not-curated"
+                    ? service.CatalogDiagnostics.Where(diagnostic => diagnostic.Code == "connector-artifact-source-invalid").ToArray()
+                    : [];
+                if (result.GetValue(json))
+                {
+                    console.Out.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        command = "connector install",
+                        success = false,
+                        error = new { exception.Code, exception.Message },
+                        diagnostics,
+                    }, CliJson.Options));
+                    return exception.ExitCode;
+                }
+
+                foreach (var diagnostic in diagnostics)
                     console.Error.WriteLine($"{diagnostic.Code}: {diagnostic.Message}");
                 throw;
             }

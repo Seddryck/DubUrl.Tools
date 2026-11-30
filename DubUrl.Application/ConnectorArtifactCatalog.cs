@@ -12,21 +12,24 @@ public sealed partial class ConnectorArtifactCatalog
     private readonly IReadOnlyDictionary<string, ArtifactChoices> _choices;
 
     public ProviderPackCatalog Packs { get; }
+    public IReadOnlyList<ConnectorCatalogLocation> CatalogLocations { get; }
     internal IEnumerable<KeyValuePair<string, ArtifactChoices>> Choices => _choices;
 
     public ConnectorArtifactCatalog(ProviderPackCatalog packs)
         : this(packs, []) { }
 
-    internal ConnectorArtifactCatalog(ProviderPackCatalog packs, IEnumerable<KeyValuePair<string, ArtifactChoices>> choices)
+    internal ConnectorArtifactCatalog(ProviderPackCatalog packs, IEnumerable<KeyValuePair<string, ArtifactChoices>> choices,
+        IReadOnlyList<ConnectorCatalogLocation>? catalogLocations = null)
     {
         ArgumentNullException.ThrowIfNull(packs);
         Packs = packs;
+        CatalogLocations = catalogLocations ?? [];
         _choices = choices.ToDictionary(choice => choice.Key, choice => choice.Value, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Adds direct-URL entries while keeping the artifact choices of existing entries.</summary>
     public ConnectorArtifactCatalog WithAdditionalEntries(IEnumerable<ConnectorDefinition> entries)
-        => new(new ProviderPackCatalog(Packs.Entries.Concat(entries)) { Diagnostics = Packs.Diagnostics }, _choices);
+        => new(new ProviderPackCatalog(Packs.Entries.Concat(entries)) { Diagnostics = Packs.Diagnostics }, _choices, CatalogLocations);
 
     internal (ConnectorDefinition Entry, string? Source) Select(ConnectorDefinition entry, string? requestedSource)
     {

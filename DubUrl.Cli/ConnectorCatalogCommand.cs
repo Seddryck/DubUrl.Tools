@@ -12,9 +12,50 @@ internal static class ConnectorCatalogCommand
     public static Command Create(IServiceProvider services, CancellationToken cancellationToken)
     {
         var options = new CreateOptions();
-        var command = new Command("catalog", "Prepare connector catalogs for administrator-managed publication.");
+        var command = new Command("catalog", "Inspect connector catalogs and prepare them for administrator-managed publication.");
+        command.Subcommands.Add(CreateList(services, cancellationToken));
         command.Subcommands.Add(options.CreateCommand(services, cancellationToken));
         return command;
+    }
+
+    private static Command CreateList(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var json = new Option<bool>("--json") { Description = "Write a stable JSON document." };
+        var list = new Command("list", "Show the effective connector catalogs, their locations, and their load status.");
+        list.Options.Add(json);
+        list.SetAction(async result =>
+        {
+            var console = services.GetRequiredService<ICliConsole>();
+            var asJson = result.GetValue(json);
+            try
+            {
+                var read = services.GetRequiredService<Func<CancellationToken, Task<ConnectorArtifactCatalog>>>();
+                var catalog = await read(cancellationToken).ConfigureAwait(false);
+                if (asJson)
+                    console.Out.WriteLine(JsonSerializer.Serialize(new { command = "catalog list", success = true, catalogs = catalog.CatalogLocations }, CliJson.Options));
+                else
+                {
+                    console.Out.WriteLine("ID\tLOCATION\tSTATUS\tDETAIL");
+                    foreach (var source in catalog.CatalogLocations)
+                        console.Out.WriteLine($"{source.Id}\t{source.Location}\t{source.Status}\t{source.Diagnostic?.Message ?? "-"}");
+                }
+                return CliExitCodes.Success;
+            }
+            catch (ConnectorOperationException exception)
+            {
+                if (asJson)
+                    console.Out.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        command = "catalog list",
+                        success = false,
+                        diagnostics = new[] { new { exception.Code, exception.Message } },
+                    }, CliJson.Options));
+                else
+                    console.Error.WriteLine($"{exception.Code}: {exception.Message}");
+                return CliExitCodes.ProviderOperationFailed;
+            }
+        });
+        return list;
     }
 
     private sealed class CreateOptions

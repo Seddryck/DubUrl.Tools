@@ -15,7 +15,7 @@ public static class CliHost
         ArgumentNullException.ThrowIfNull(services);
 
         var root = args.Length >= 1 && args[0] == "catalog"
-            ? CliRootCommandFactory.CreateCatalogPublisher(services, cancellationToken)
+            ? CliRootCommandFactory.CreateCatalogRoot(services, cancellationToken)
             : CliRootCommandFactory.Create(services, cancellationToken);
         var parseResult = root.Parse(args.Length == 0 ? ["--help"] : args);
         var inspectingSchema = parseResult.CommandResult is

@@ -29,6 +29,9 @@ public sealed class ConnectorCatalogSigningKey
     public override string ToString() => "Catalog signing public key (location redacted)";
 }
 
+/// <summary>The display-safe location and load status of a configured connector catalog.</summary>
+public sealed record ConnectorCatalogLocation(string Id, string Location, string Status, ProviderPackDiagnostic? Diagnostic = null);
+
 /// <summary>Loads independent sources, rejects ambiguity, and never retains transport exception details.</summary>
 public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revisionStatePath = null, TimeProvider? timeProvider = null)
 {
@@ -45,7 +48,8 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
     public async Task<ConnectorArtifactCatalog> LoadArtifactCatalogAsync(
         IEnumerable<ConnectorCatalogSource> sources,
         ConnectorArtifactCatalog? official = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ConnectorCatalogLocation? officialLocation = null)
     {
         var ordered = sources.OrderBy(source => source.Id, StringComparer.Ordinal).ToArray();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "official" };
@@ -57,6 +61,9 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
         var choices = new List<KeyValuePair<string, ConnectorArtifactCatalog.ArtifactChoices>>();
         var diagnostics = new List<ProviderPackDiagnostic>();
         var signed = new List<PendingCatalog>();
+        var locations = new Dictionary<string, ConnectorCatalogLocation>(StringComparer.OrdinalIgnoreCase);
+        if (officialLocation is not null)
+            locations.Add(officialLocation.Id, officialLocation);
         if (official is not null)
         {
             diagnostics.AddRange(official.Packs.Diagnostics);
@@ -66,8 +73,13 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
                 CatalogProvenance = new("official", entry.Provider, entry.Version, null, entry.Sha256) { TrustMode = "distribution" },
             }));
         }
-        foreach (var source in ordered.Where(source => source.Enabled))
+        foreach (var source in ordered)
         {
+            var location = new ConnectorCatalogLocation(source.Id, DescribeLocation(source.Uri), source.Enabled ? "loaded" : "disabled");
+            locations.Add(source.Id, location);
+            if (!source.Enabled)
+                continue;
+
             try
             {
                 var loaded = await LoadSourceAsync(source, cancellationToken).ConfigureAwait(false);
@@ -78,19 +90,21 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception exception) when (IsSourceFailure(exception))
             {
-                diagnostics.Add(exception is ConnectorArtifactCatalogException artifactError
-                    ? new("connector-artifact-source-invalid", $"Catalog source '{source.Id}' is invalid. {artifactError.Message}")
-                    : new("connector-source-unavailable", $"Catalog source '{source.Id}' could not be loaded or verified."));
+                var diagnostic = exception is ConnectorArtifactCatalogException artifactError
+                    ? new ProviderPackDiagnostic("connector-artifact-source-invalid", $"Catalog source '{source.Id}' is invalid. {artifactError.Message}")
+                    : Unavailable(source.Id);
+                diagnostics.Add(diagnostic);
+                locations[source.Id] = location with { Status = "unavailable", Diagnostic = diagnostic };
             }
         }
 
         ValidateUniqueNames(entries);
         // Never advance a high-water mark for a malformed catalog or an ambiguous merge.
         // The store compares and publishes under a cross-process lock. A concurrent newer load wins.
-        await AcceptRevisionsAsync(signed, entries, diagnostics, cancellationToken).ConfigureAwait(false);
+        await AcceptRevisionsAsync(signed, entries, diagnostics, locations, cancellationToken).ConfigureAwait(false);
         var remainingIds = entries.Select(entry => entry.Provider).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var packs = new ProviderPackCatalog(entries.OrderBy(entry => entry.Provider, StringComparer.Ordinal)) { Diagnostics = diagnostics };
-        return new(packs, choices.Where(choice => remainingIds.Contains(choice.Key)));
+        return new(packs, choices.Where(choice => remainingIds.Contains(choice.Key)), locations.Values.ToArray());
     }
 
     private sealed record PendingCatalog(ConnectorCatalogSource Source, ConnectorCatalogSignature Signature, string PayloadSha256);
@@ -167,7 +181,7 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
     }
 
     private async Task AcceptRevisionsAsync(IEnumerable<PendingCatalog> signed, List<ConnectorDefinition> entries,
-        List<ProviderPackDiagnostic> diagnostics, CancellationToken cancellationToken)
+        List<ProviderPackDiagnostic> diagnostics, Dictionary<string, ConnectorCatalogLocation> locations, CancellationToken cancellationToken)
     {
         foreach (var pending in signed)
         {
@@ -180,10 +194,26 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
             catch (Exception exception) when (IsSourceFailure(exception))
             {
                 entries.RemoveAll(entry => entry.CatalogProvenance!.SourceId == pending.Source.Id);
-                diagnostics.Add(new("connector-source-unavailable", $"Catalog source '{pending.Source.Id}' could not be loaded or verified."));
+                var diagnostic = Unavailable(pending.Source.Id);
+                diagnostics.Add(diagnostic);
+                locations[pending.Source.Id] = locations[pending.Source.Id] with { Status = "unavailable", Diagnostic = diagnostic };
             }
         }
     }
+
+    private static string DescribeLocation(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri)
+            return "unavailable";
+        if (uri.IsFile)
+            return uri.LocalPath.Any(char.IsControl) ? "unavailable" : uri.LocalPath;
+        return uri.Scheme == Uri.UriSchemeHttps
+            ? uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
+            : "unavailable";
+    }
+
+    private static ProviderPackDiagnostic Unavailable(string sourceId)
+        => new("connector-source-unavailable", $"Catalog source '{sourceId}' could not be loaded or verified.");
 
     private static bool IsSourceFailure(Exception exception)
         => exception is IOException or InvalidDataException or UnauthorizedAccessException or HttpRequestException

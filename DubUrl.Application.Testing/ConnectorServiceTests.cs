@@ -766,6 +766,118 @@ public class ConnectorServiceTests
         return ConnectorArtifactCatalog.Read(stream);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task UpdateAll_ContinuesAfterFailureAndPreservesVersions(bool dryRun)
+    {
+        var root = CreateStorePath();
+        var store = new ProviderPackStore(root);
+        foreach (var (id, version) in new[]
+        {
+            ("alpha", "0.9.0"), ("alpha", "1.0.0"), ("beta", "2.0.0"), ("delta", "2.0.0"),
+            ("failed", "1.0.0"), ("missing", "1.0.0"), ("unsupported-api", "1.0.0"), ("unsupported-rid", "1.0.0"),
+            ("unsupported-tfm", "1.0.0"), ("zeta", "2.0.0-rc.10"),
+        })
+        {
+            var pack = CreatePackage(id, version);
+            await store.InstallAsync(pack.Entry, pack.Archive);
+        }
+
+        var alpha = CreatePackage("alpha", "2.0.0");
+        var failed = CreatePackage("failed", "2.0.0");
+        var zeta = CreatePackage("zeta", "2.0.0");
+        var catalog = new ProviderPackCatalog([
+            alpha.Entry, failed.Entry, zeta.Entry,
+            CreatePackage("beta", "2.0.0").Entry,
+            CreatePackage("delta", "1.0.0").Entry,
+            CreatePackage("unsupported-api", "2.0.0").Entry with { DubUrlApiRange = "[999.0.0,1000.0.0)" },
+            CreatePackage("unsupported-rid", "2.0.0").Entry with { RuntimeIdentifiers = ["unsupported"] },
+            CreatePackage("unsupported-tfm", "2.0.0").Entry with { TargetFrameworks = ["unsupported"] },
+        ]);
+        List<Uri> requested = [];
+        using var http = new HttpClient(new RegistryHandler(request =>
+        {
+            requested.Add(request.RequestUri!);
+            if (request.RequestUri == failed.Entry.DownloadUri)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([0, 1, 2]) };
+            var pack = request.RequestUri == alpha.Entry.DownloadUri ? alpha : zeta;
+            Assert.That(request.RequestUri, Is.EqualTo(pack.Entry.DownloadUri));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(pack.Archive.ToArray()) };
+        }));
+        var service = new ConnectorService(store, catalog, http);
+        try
+        {
+            var results = (await service.UpdateAllAsync(dryRun)).ToDictionary(result => result.Id, StringComparer.Ordinal);
+            Assert.Multiple(() =>
+            {
+                Assert.That(results, Has.Count.EqualTo(9));
+                Assert.That(results["alpha"].Status, Is.EqualTo(dryRun ? "planned" : "updated"));
+                Assert.That(results["alpha"].CurrentVersion, Is.EqualTo("1.0.0"));
+                Assert.That(results["alpha"].TargetVersion, Is.EqualTo("2.0.0"));
+                Assert.That(results["alpha"].ArtifactSource, Is.EqualTo("https-zip"));
+                Assert.That(results["beta"].Code, Is.EqualTo("connector-current"));
+                Assert.That(results["delta"].Code, Is.EqualTo("connector-catalog-older"));
+                Assert.That(results["missing"].Code, Is.EqualTo("connector-not-curated"));
+                foreach (var unsupported in new[] { "unsupported-api", "unsupported-tfm", "unsupported-rid" })
+                    Assert.That(results[unsupported].Code, Is.EqualTo("connector-no-compatible-upgrade"));
+                Assert.That(results["failed"].Status, Is.EqualTo(dryRun ? "planned" : "failed"));
+                Assert.That(results["failed"].Code, Is.EqualTo(dryRun ? null : "pack-integrity"));
+                Assert.That(results["zeta"].Status, Is.EqualTo(dryRun ? "planned" : "updated"));
+                Assert.That(requested, Is.EqualTo(dryRun ? Array.Empty<Uri>() : new[]
+                    { alpha.Entry.DownloadUri, failed.Entry.DownloadUri, zeta.Entry.DownloadUri }));
+            });
+            var active = store.Inspect().Where(pack => pack.Status == ProviderPackStatus.Active)
+                .ToDictionary(pack => pack.Manifest.Provider, pack => pack.Manifest.Version);
+            Assert.That(active["failed"], Is.EqualTo("1.0.0"));
+            Assert.That(active["delta"], Is.EqualTo("2.0.0"));
+            Assert.That(active["alpha"], Is.EqualTo(dryRun ? "1.0.0" : "2.0.0"));
+            Assert.That(active["zeta"], Is.EqualTo(dryRun ? "2.0.0-rc.10" : "2.0.0"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestCase(null, "failed", null)]
+    [TestCase("oci", "failed", null)]
+    [TestCase("releases", "planned", "releases")]
+    public async Task UpdateAll_DryRun_UsesCatalogSourceSelection(string? source, string status, string? artifactSource)
+    {
+        var root = CreateStorePath();
+        var store = new ProviderPackStore(root);
+        var baseline = CreatePackage("sqlserver-sqlclient", "1.0.0");
+        var upgrade = CreatePackage("sqlserver-sqlclient", "2.0.0");
+        await store.InstallAsync(baseline.Entry, baseline.Archive);
+        using var http = new HttpClient(new NoHttpHandler());
+        var catalog = ReadArtifactCatalog("oci", null, null, null, upgrade.Entry);
+        var service = new ConnectorService(store, catalog, http);
+        try
+        {
+            var report = (await service.UpdateAllAsync(dryRun: true, source)).Single();
+            Assert.That(report.Status, Is.EqualTo(status));
+            Assert.That(report.ArtifactSource, Is.EqualTo(artifactSource));
+            if (status == "failed")
+                Assert.That(report.Message, Does.Contain("Available source: releases."));
+            Assert.That(store.Inspect().Single().Manifest.Version, Is.EqualTo("1.0.0"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestCase("1.10.0", "1.9.0")]
+    [TestCase("1.0.0-rc.10", "1.0.0-rc.2")]
+    [TestCase("1.0.0", "1.0.0-rc.10")]
+    [TestCase("1.0.0-beta.a", "1.0.0-beta.12")]
+    public async Task UpdateAll_DryRun_OrdersReleaseVersions(string approved, string installed)
+    {
+        var root = CreateStorePath();
+        var store = new ProviderPackStore(root);
+        var baseline = CreatePackage("versioned", installed);
+        var upgrade = CreatePackage("versioned", approved);
+        await store.InstallAsync(baseline.Entry, baseline.Archive);
+        using var http = new HttpClient(new NoHttpHandler());
+        var service = new ConnectorService(store, new ProviderPackCatalog([upgrade.Entry]), http);
+        try { Assert.That((await service.UpdateAllAsync(dryRun: true)).Single().Status, Is.EqualTo("planned")); }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private sealed class RegistryHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public int RequestCount { get; private set; }

@@ -15,6 +15,7 @@ internal static class ConnectorCommand
             "Manage client-side connector packs. Connectors are integrations, not database servers.");
         command.Subcommands.Add(CreateList(services));
         command.Subcommands.Add(CreateInstall(services, cancellationToken));
+        command.Subcommands.Add(CreateUpdate(services, cancellationToken));
         command.Subcommands.Add(CreateUninstall(services));
         command.Subcommands.Add(CreateMirror(services, cancellationToken));
         return command;
@@ -169,6 +170,58 @@ internal static class ConnectorCommand
                 console.Out.WriteLine($"Connector '{installed.Id}' {installed.Version} is active for new processes and newly created provider catalogs.");
             }
             return CliExitCodes.Success;
+        }));
+        return command;
+    }
+
+    private static Command CreateUpdate(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var all = new Option<bool>("--all") { Required = true, Description = "Consider every installed connector." };
+        var dryRun = new Option<bool>("--dry-run") { Description = "Show planned upgrades without downloading or installing archives." };
+        var source = new Option<string?>("--artifact-source") { Description = "Override each connector catalog's default artifact source." };
+        var json = new Option<bool>("--json") { Description = "Write a stable JSON document." };
+        var command = new Command("update", "Upgrade installed connectors to newer compatible versions in their approved catalogs.");
+        foreach (var option in new Option[] { all, dryRun, source, json })
+            command.Options.Add(option);
+
+        command.SetAction(result => ExecuteSafelyAsync(services, async () =>
+        {
+            var console = services.GetRequiredService<ICliConsole>();
+            if (!result.GetValue(all))
+            {
+                console.Error.WriteLine("Use --all to update installed connectors.");
+                return CliExitCodes.InvalidInput;
+            }
+
+            var preview = result.GetValue(dryRun);
+            var service = services.GetRequiredService<IProviderPackService>();
+            var connectors = await service.UpdateAllAsync(preview, result.GetValue(source), cancellationToken).ConfigureAwait(false);
+            var summary = new
+            {
+                updated = connectors.Count(connector => connector.Status == "updated"),
+                planned = connectors.Count(connector => connector.Status == "planned"),
+                skipped = connectors.Count(connector => connector.Status == "skipped"),
+                failed = connectors.Count(connector => connector.Status == "failed"),
+            };
+            if (result.GetValue(json))
+            {
+                console.Out.WriteLine(JsonSerializer.Serialize(new
+                {
+                    command = "connector update",
+                    dryRun = preview,
+                    success = summary.failed == 0,
+                    summary,
+                    connectors,
+                }, CliJson.Options));
+            }
+            else
+            {
+                console.Out.WriteLine("ID\tCURRENT\tTARGET\tARTIFACT SOURCE\tSTATUS\tDETAIL");
+                foreach (var connector in connectors)
+                    console.Out.WriteLine($"{connector.Id}\t{connector.CurrentVersion}\t{connector.TargetVersion ?? "-"}\t{connector.ArtifactSource ?? "-"}\t{connector.Status}\t{connector.Message ?? "-"}");
+                console.Out.WriteLine($"Updated: {summary.updated}, planned: {summary.planned}, skipped: {summary.skipped}, failed: {summary.failed}.");
+            }
+            return summary.failed == 0 ? CliExitCodes.Success : CliExitCodes.ProviderOperationFailed;
         }));
         return command;
     }

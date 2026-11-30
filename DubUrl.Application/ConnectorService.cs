@@ -19,6 +19,10 @@ public sealed record ConnectorInfo(
     public string? CatalogSource => CatalogProvenance?.SourceId;
 }
 
+/// <summary>The outcome or plan for one installed connector.</summary>
+public sealed record ConnectorUpdateResult(string Id, string CurrentVersion, string? TargetVersion, string? ArtifactSource,
+    string Status, string? Code = null, string? Message = null);
+
 /// <summary>Manages connectors from a host-supplied curated catalog and provider store.</summary>
 /// <remarks>The host owns the HTTP client. Installation does not load modules into the current process.
 /// Cancellation throws OperationCanceledException with the supplied token.</remarks>
@@ -31,6 +35,9 @@ public interface IConnectorService
         => throw new ConnectorOperationException("connector-artifact-source-unknown", "This connector service does not define named artifact sources.");
     Task<ConnectorInfo> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken = default);
     string Uninstall(string connector);
+    Task<IReadOnlyList<ConnectorUpdateResult>> UpdateAllAsync(bool dryRun, string? artifactSource = null,
+        CancellationToken cancellationToken = default)
+        => throw new ConnectorOperationException("connector-update-unsupported", "This connector service does not support updating installed connectors.");
 }
 
 public sealed class ConnectorService(
@@ -128,6 +135,68 @@ public sealed class ConnectorService(
         catch (ConnectorOperationException exception) when (source is not null)
         {
             throw new ConnectorOperationException(exception.Code, $"{exception.Message} Artifact source: {source}.");
+        }
+    }
+
+    public async Task<IReadOnlyList<ConnectorUpdateResult>> UpdateAllAsync(bool dryRun, string? artifactSource = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<InstalledProviderPack> installed;
+        try { installed = store.Inspect(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ConnectorOperationException("connector-list-failed", "The connector store could not be inspected.");
+        }
+
+        var results = new List<ConnectorUpdateResult>();
+        foreach (var group in installed.GroupBy(pack => pack.Manifest.Provider, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var current = group.OrderByDescending(pack => pack.Status == ProviderPackStatus.Active)
+                .ThenByDescending(pack => ConnectorReleaseVersion.Parse(pack.Manifest.Version)).First().Manifest;
+            results.Add(await UpdateOneAsync(current, dryRun, artifactSource, cancellationToken).ConfigureAwait(false));
+        }
+        return results;
+    }
+
+    private async Task<ConnectorUpdateResult> UpdateOneAsync(ConnectorDefinition current, bool dryRun, string? requestedSource,
+        CancellationToken cancellationToken)
+    {
+        var result = new ConnectorUpdateResult(current.Provider, current.Version, null, null, "skipped");
+        if (!catalog.TryGet(current.Provider, out var entry) || entry is null
+            || !entry.Provider.Equals(current.Provider, StringComparison.OrdinalIgnoreCase))
+            return result with { Code = "connector-not-curated", Message = "The connector is absent from the effective catalog." };
+
+        result = result with { TargetVersion = entry.Version };
+        var approved = ConnectorReleaseVersion.Parse(entry.Version);
+        var installed = ConnectorReleaseVersion.Parse(current.Version);
+        if (approved is null || installed is null)
+            return result with { Code = "connector-version-unorderable", Message = "The approved version and installed version could not be compared." };
+        var comparison = approved.CompareTo(installed);
+        if (comparison == 0)
+            return result with { Code = "connector-current", Message = "The approved version is already installed." };
+        if (comparison < 0)
+            return result with { Code = "connector-catalog-older", Message = "The catalog offers an older version. The installed version was kept." };
+        if (ConnectorUpdatePolicy.Incompatibility(entry) is { } incompatibility)
+            return result with { Code = "connector-no-compatible-upgrade", Message = incompatibility };
+
+        try
+        {
+            var (selected, source) = artifactCatalog.Select(entry, requestedSource);
+            if (selected.DownloadUri is null)
+                throw new ConnectorOperationException("download-missing", "The approved upgrade has no archive location.");
+            result = result with { ArtifactSource = source ?? "https-zip" };
+            if (dryRun)
+                return result with { Status = "planned" };
+
+            await InstallEntryAsync(selected, null, cancellationToken).ConfigureAwait(false);
+            return result with { Status = "updated" };
+        }
+        catch (ConnectorOperationException exception)
+        {
+            return result with { Status = "failed", Code = exception.Code, Message = exception.Message };
         }
     }
 

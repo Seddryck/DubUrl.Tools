@@ -30,6 +30,9 @@ public interface IProviderPackService
             CliExitCodes.ProviderOperationFailed);
     Task<CliProviderPack> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken);
     string Uninstall(string connector);
+    Task<IReadOnlyList<ConnectorUpdateResult>> UpdateAllAsync(bool dryRun, string? artifactSource, CancellationToken cancellationToken)
+        => throw new ProviderPackCommandException("connector-update-unsupported",
+            "This connector service does not support updating installed connectors.", CliExitCodes.ProviderOperationFailed);
 }
 
 public sealed class ProviderPackService(IConnectorService connectors) : IProviderPackService
@@ -56,6 +59,12 @@ public sealed class ProviderPackService(IConnectorService connectors) : IProvide
     public async Task<CliProviderPack> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken)
     {
         try { return ToCliPack(await connectors.InstallOfflineAsync(connector, archivePath, cancellationToken).ConfigureAwait(false)); }
+        catch (ConnectorOperationException exception) { throw ToCommandException(exception); }
+    }
+
+    public async Task<IReadOnlyList<ConnectorUpdateResult>> UpdateAllAsync(bool dryRun, string? artifactSource, CancellationToken cancellationToken)
+    {
+        try { return await connectors.UpdateAllAsync(dryRun, artifactSource, cancellationToken).ConfigureAwait(false); }
         catch (ConnectorOperationException exception) { throw ToCommandException(exception); }
     }
 

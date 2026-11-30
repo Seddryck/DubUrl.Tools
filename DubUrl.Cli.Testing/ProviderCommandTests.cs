@@ -501,6 +501,52 @@ public class ConnectorCommandTests
         }
     }
 
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task Update_All_ReportsSummaryAndForwardsSource(bool preview, bool jsonOutput)
+    {
+        var console = new TestConsole();
+        var service = new StubProviderPackService
+        {
+            UpdateResults = [
+                new("alpha", "1.0.0", "2.0.0", "releases", preview ? "planned" : "updated"),
+                new("beta", "1.0.0", null, null, "skipped", "connector-not-curated", "Catalog entry missing."),
+                new("gamma", "1.0.0", "2.0.0", "releases", "failed", "connector-download-failed", "Download failed."),
+            ],
+        };
+        await using var services = CliComposition.CreateDefault(console, providerPackService: service);
+        var args = new List<string> { "connector", "update", "--all", "--artifact-source", "releases" };
+        if (preview) args.Add("--dry-run");
+        if (jsonOutput) args.Add("--json");
+        Assert.That(await CliHost.InvokeAsync(args.ToArray(), services), Is.EqualTo(CliExitCodes.ProviderOperationFailed));
+        Assert.That(service.UpdateRequest, Is.EqualTo((preview, "releases")));
+        if (jsonOutput)
+        {
+            using var document = JsonDocument.Parse(console.StandardOutput);
+            var summary = document.RootElement.GetProperty("summary");
+            Assert.That(summary.GetProperty("updated").GetInt32(), Is.EqualTo(preview ? 0 : 1));
+            Assert.That(summary.GetProperty("planned").GetInt32(), Is.EqualTo(preview ? 1 : 0));
+            Assert.That(summary.GetProperty("skipped").GetInt32(), Is.EqualTo(1));
+            Assert.That(summary.GetProperty("failed").GetInt32(), Is.EqualTo(1));
+            Assert.That(document.RootElement.GetProperty("connectors")[0].GetProperty("artifactSource").GetString(), Is.EqualTo("releases"));
+        }
+        else
+            Assert.That(console.StandardOutput, Does.Contain("alpha\t1.0.0\t2.0.0\treleases")
+                .And.Contain(preview ? "planned: 1" : "Updated: 1").And.Contain("skipped: 1, failed: 1."));
+    }
+
+    [Test]
+    public async Task Update_All_WhenNothingIsInstalledSucceeds()
+    {
+        var console = new TestConsole();
+        await using var services = CliComposition.CreateDefault(console, providerPackService: new StubProviderPackService());
+        Assert.That(await CliHost.InvokeAsync(["connector", "update", "--all", "--json"], services), Is.Zero);
+        using var document = JsonDocument.Parse(console.StandardOutput);
+        Assert.That(document.RootElement.GetProperty("connectors").GetArrayLength(), Is.Zero);
+    }
+
     private sealed class UnavailableHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -527,6 +573,14 @@ public class ConnectorCommandTests
         {
             ArchivePath = archivePath;
             return InstallAsync(connector, cancellationToken);
+        }
+
+        public IReadOnlyList<ConnectorUpdateResult> UpdateResults { get; init; } = [];
+        public (bool Preview, string? Source)? UpdateRequest { get; private set; }
+        public Task<IReadOnlyList<ConnectorUpdateResult>> UpdateAllAsync(bool dryRun, string? artifactSource, CancellationToken cancellationToken)
+        {
+            UpdateRequest = (dryRun, artifactSource);
+            return Task.FromResult(UpdateResults);
         }
 
         public string Uninstall(string connector)

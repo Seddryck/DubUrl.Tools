@@ -631,11 +631,10 @@ public class ConnectorServiceTests
         }
 
         var catalog = ReadArtifactCatalog("releases", source, digest, location);
-        Assert.That(catalog.Entries.Single().DownloadUri!.AbsoluteUri, Is.EqualTo(expected));
+        Assert.That(catalog.Packs.Entries.Single().DownloadUri!.AbsoluteUri, Is.EqualTo(expected));
     }
 
     [TestCase("unknown", null, null, "unknown artifact source")]
-    [TestCase("oci", null, null, "ociManifestSha256")]
     [TestCase("oci", "mssql:latest", null, "pinned manifest")]
     [TestCase("releases", "../outside.zip", null, "relative archive path")]
     [TestCase("releases", "https://other.example/pack.zip", null, "relative archive path")]
@@ -736,7 +735,7 @@ public class ConnectorServiceTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
-    private static ProviderPackCatalog ReadArtifactCatalog(string defaultSource, string? source, string? digest, string? location, ConnectorDefinition? connector = null)
+    private static ConnectorArtifactCatalog ReadArtifactCatalog(string defaultSource, string? source, string? digest, string? location, ConnectorDefinition? connector = null)
     {
         connector ??= CreateEntry() with { Provider = "sqlserver-sqlclient" };
         var entry = JsonSerializer.SerializeToNode(connector, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();

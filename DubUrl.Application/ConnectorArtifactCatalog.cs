@@ -5,22 +5,94 @@ using DubUrl.Core.ProviderPacks;
 
 namespace DubUrl.Application;
 
-/// <summary>Reads an installable connector catalog and resolves its selected artifact sources.</summary>
-public static partial class ConnectorArtifactCatalog
+/// <summary>An installable connector catalog with the approved artifact sources for each connector.</summary>
+public sealed partial class ConnectorArtifactCatalog
 {
-    public static ProviderPackCatalog Read(Stream stream)
+    private static readonly Uri ValidationUri = new("https://catalog-validation.invalid/");
+    private readonly IReadOnlyDictionary<string, ArtifactChoices> _choices;
+
+    public ProviderPackCatalog Packs { get; }
+    internal IEnumerable<KeyValuePair<string, ArtifactChoices>> Choices => _choices;
+
+    public ConnectorArtifactCatalog(ProviderPackCatalog packs)
+        : this(packs, []) { }
+
+    internal ConnectorArtifactCatalog(ProviderPackCatalog packs, IEnumerable<KeyValuePair<string, ArtifactChoices>> choices)
+    {
+        ArgumentNullException.ThrowIfNull(packs);
+        Packs = packs;
+        _choices = choices.ToDictionary(choice => choice.Key, choice => choice.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Adds direct-URL entries while keeping the artifact choices of existing entries.</summary>
+    public ConnectorArtifactCatalog WithAdditionalEntries(IEnumerable<ConnectorDefinition> entries)
+        => new(new ProviderPackCatalog(Packs.Entries.Concat(entries)) { Diagnostics = Packs.Diagnostics }, _choices);
+
+    internal (ConnectorDefinition Entry, string? Source) Select(ConnectorDefinition entry, string? requestedSource)
+    {
+        if (!_choices.TryGetValue(entry.Provider, out var choices))
+        {
+            if (requestedSource is not null)
+                throw new ConnectorOperationException("connector-artifact-source-unknown",
+                    $"The catalog for connector '{entry.Provider}' defines no named artifact sources.");
+            return (entry, null);
+        }
+
+        var source = requestedSource ?? choices.Default;
+        if (source is null)
+            throw new ConnectorOperationException("connector-artifact-source-required",
+                $"Choose an artifact source for connector '{entry.Provider}' with --artifact-source. Defined sources: {string.Join(", ", choices.Names)}.");
+        if (!choices.Names.Contains(source, StringComparer.Ordinal))
+        {
+            var label = ConnectorCatalogSignature.IsSafeName(source) ? $"'{source}'" : "requested";
+            throw new ConnectorOperationException("connector-artifact-source-unknown",
+                $"Artifact source {label} is unknown for connector '{entry.Provider}'. Defined sources: {string.Join(", ", choices.Names)}.");
+        }
+
+        if (!choices.Locations.TryGetValue(source, out var uri))
+        {
+            var available = choices.Names.Where(choices.Locations.ContainsKey).ToArray();
+            var hint = available.Length switch
+            {
+                0 => "No artifact sources are available.",
+                1 => $"Available source: {available[0]}.",
+                _ => $"Available sources: {string.Join(", ", available)}.",
+            };
+            throw new ConnectorOperationException("connector-artifact-source-unavailable",
+                $"Connector '{entry.Provider}' is unavailable from artifact source '{source}'. {hint}");
+        }
+        return (entry with { DownloadUri = uri }, source);
+    }
+
+    internal sealed record ArtifactChoices(string? Default, string[] Names, IReadOnlyDictionary<string, Uri> Locations);
+
+    public static ConnectorArtifactCatalog Read(Stream stream)
     {
         var document = JsonNode.Parse(stream) as JsonObject ?? throw new ConnectorArtifactCatalogException("The connector catalog must be a JSON object.");
         if (!document.ContainsKey("sources") && !document.ContainsKey("defaultSource"))
-            return ReadResolved(document);
+            return new(ReadResolved(document));
 
-        if (document["sources"] is not JsonObject { Count: > 0 } sources
-            || document["entries"] is not JsonArray entries
-            || GetString(document, "defaultSource") is not { } defaultSource
-            || !sources.ContainsKey(defaultSource))
-            throw new ConnectorArtifactCatalogException("The connector catalog requires a valid default artifact source.");
+        if (document["sources"] is not JsonObject { Count: > 0 } sources || document["entries"] is not JsonArray entries)
+            throw new ConnectorArtifactCatalogException("The connector catalog requires named artifact sources and an entries array.");
+        var names = sources.Select(source => source.Key).Order(StringComparer.Ordinal).ToArray();
+        if (names.Any(name => !ConnectorCatalogSignature.IsSafeName(name)))
+            throw new ConnectorArtifactCatalogException("Artifact source names must be simple identifiers.");
+        var defaultSource = GetString(document, "defaultSource");
+        if (defaultSource is not null && !sources.ContainsKey(defaultSource))
+            throw new ConnectorArtifactCatalogException($"The catalog defaultSource is undefined. Defined sources: {string.Join(", ", names)}.");
+        if (defaultSource is null && names.Length == 1)
+            defaultSource = names[0];
 
-        var ociTargets = new Dictionary<string, Uri>(StringComparer.OrdinalIgnoreCase);
+        var sourceDefinitions = sources.ToDictionary(pair => pair.Key,
+            pair => pair.Value as JsonObject ?? throw new ConnectorArtifactCatalogException("An artifact source must be a JSON object."),
+            StringComparer.Ordinal);
+        foreach (var source in sourceDefinitions.Values)
+        {
+            if (GetString(source, "type") is not ("https-zip" or "oci"))
+                throw new ConnectorArtifactCatalogException("The catalog defines an unsupported artifact source type.");
+        }
+
+        var choicesById = new Dictionary<string, ArtifactChoices>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in entries)
         {
             var entry = node as JsonObject ?? throw new ConnectorArtifactCatalogException("The connector catalog has an invalid entry.");
@@ -29,40 +101,52 @@ public static partial class ConnectorArtifactCatalog
             if (id is null || version is null || !TemplateValue().IsMatch(id) || !TemplateValue().IsMatch(version))
                 throw new ConnectorArtifactCatalogException("A connector has an invalid ID or version for artifact resolution.");
 
-            var sourceId = GetString(entry, "source") ?? defaultSource;
-            if (sources[sourceId] is not JsonObject source)
+            var preferred = GetString(entry, "source");
+            if (preferred is not null && !sources.ContainsKey(preferred))
                 throw new ConnectorArtifactCatalogException($"Connector '{id}' selects an unknown artifact source.");
-
-            var location = entry["locations"] switch
+            preferred = defaultSource is null ? null : preferred ?? defaultSource;
+            var overrides = entry["locations"] switch
             {
                 null => null,
-                JsonObject locations => GetString(locations, sourceId),
+                JsonObject locations => locations,
                 _ => throw new ConnectorArtifactCatalogException($"Connector '{id}' has invalid artifact locations."),
             };
+            if (overrides is not null && overrides.Any(location => !sources.ContainsKey(location.Key)))
+                throw new ConnectorArtifactCatalogException($"Connector '{id}' overrides an unknown artifact source.");
 
-            if (GetString(source, "type") == "https-zip")
+            var locators = new Dictionary<string, Uri>(StringComparer.Ordinal);
+            foreach (var (name, source) in sourceDefinitions)
             {
-                var path = location ?? Expand(source, "pathTemplate", entry, id, version);
-                entry["downloadUri"] = ResolveHttps(source, path).AbsoluteUri;
+                var type = GetString(source, "type");
+                var location = overrides is null ? null : GetString(overrides, name);
+                location ??= Expand(source, type == "oci" ? "referenceTemplate" : "pathTemplate", entry, id, version);
+                if (location is null)
+                    continue;
+                if (type == "https-zip")
+                    locators.Add(name, ResolveHttps(source, location));
+                else
+                {
+                    var manifest = ResolveOci(source, location);
+                    locators.Add(name, new UriBuilder(manifest) { Scheme = "oci", Port = manifest.IsDefaultPort ? -1 : manifest.Port }.Uri);
+                }
             }
-            else if (GetString(source, "type") == "oci")
-            {
-                var reference = location ?? Expand(source, "referenceTemplate", entry, id, version);
-                var manifest = ResolveOci(source, reference);
-                // Core validates the HTTPS transport URL along with the archive hash and connector metadata.
-                entry["downloadUri"] = manifest.AbsoluteUri;
-                if (!ociTargets.TryAdd(id, new UriBuilder(manifest) { Scheme = "oci", Port = manifest.IsDefaultPort ? -1 : manifest.Port }.Uri))
-                    throw new ConnectorArtifactCatalogException($"Connector '{id}' occurs more than once.");
-            }
-            else
-                throw new ConnectorArtifactCatalogException($"Connector '{id}' selects an unsupported artifact source type.");
+
+            if (!choicesById.TryAdd(id, new(preferred, names, locators)))
+                throw new ConnectorArtifactCatalogException($"Connector '{id}' occurs more than once.");
+            // Core requires an HTTPS URI to validate the remaining distribution metadata. Only a selected,
+            // resolved URI is retained in the resulting catalog.
+            entry["downloadUri"] = ValidationUri.AbsoluteUri;
         }
 
         var validated = ReadResolved(document);
-        // Preserve the selected transport through catalog merges and provenance copies of the entries.
-        return new ProviderPackCatalog(validated.Entries.Select(entry => ociTargets.TryGetValue(entry.Provider, out var uri)
-            ? entry with { DownloadUri = uri }
-            : entry));
+        return new(new ProviderPackCatalog(validated.Entries.Select(entry =>
+        {
+            var choices = choicesById[entry.Provider];
+            return entry with
+            {
+                DownloadUri = choices.Default is not null && choices.Locations.TryGetValue(choices.Default, out var uri) ? uri : null,
+            };
+        })), choicesById);
     }
 
     internal static bool IsOci(Uri? uri) => uri is { IsAbsoluteUri: true, Scheme: "oci" };
@@ -100,24 +184,33 @@ public static partial class ConnectorArtifactCatalog
             + "/manifests/" + reference[(delimit + 1)..]);
     }
 
-    private static string Expand(JsonObject source, string key, JsonObject entry, string id, string version)
+    private static string? Expand(JsonObject source, string key, JsonObject entry, string id, string version)
     {
-        var template = GetString(source, key)
-            ?? throw new ConnectorArtifactCatalogException($"Connector '{id}' needs an explicit artifact location or a source template.");
-        return Placeholder().Replace(template, match => match.Groups[1].Value switch
+        if (GetString(source, key) is not { } template)
+            return null;
+        var missing = false;
+        var locator = Placeholder().Replace(template, match =>
         {
-            "id" => id,
-            "version" => version,
-            "sha256" => GetDigest(entry, "sha256"),
-            "ociManifestSha256" => GetDigest(entry, "ociManifestSha256"),
-            _ => throw new ConnectorArtifactCatalogException("The artifact template contains an unknown placeholder."),
+            var value = match.Groups[1].Value switch
+            {
+                "id" => id,
+                "version" => version,
+                "sha256" => GetDigest(entry, "sha256"),
+                "ociManifestSha256" => GetDigest(entry, "ociManifestSha256"),
+                _ => throw new ConnectorArtifactCatalogException("The artifact template contains an unknown placeholder."),
+            };
+            missing |= value is null;
+            return value ?? string.Empty;
         });
+        return missing ? null : locator;
     }
 
-    private static string GetDigest(JsonObject entry, string key)
+    private static string? GetDigest(JsonObject entry, string key)
     {
         var value = GetString(entry, key);
-        return value is { Length: 64 } && value.All(Uri.IsHexDigit) ? value.ToLowerInvariant()
+        if (value is null)
+            return null;
+        return value.Length == 64 && value.All(Uri.IsHexDigit) ? value.ToLowerInvariant()
             : throw new ConnectorArtifactCatalogException($"The artifact template requires a valid '{key}' digest.");
     }
 

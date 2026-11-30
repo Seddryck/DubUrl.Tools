@@ -85,8 +85,9 @@ public static class CliComposition
             services.AddSingleton(httpClient);
             services.AddSingleton(store);
             services.AddSingleton(_ => CreateTrustedCatalog(configuration, httpClient, store).GetAwaiter().GetResult());
+            services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<ConnectorArtifactCatalog>().Packs);
             services.AddSingleton<IConnectorService>(serviceProvider =>
-                new ConnectorService(store, serviceProvider.GetRequiredService<ProviderPackCatalog>(), httpClient,
+                new ConnectorService(store, serviceProvider.GetRequiredService<ConnectorArtifactCatalog>(), httpClient,
                     origin => GetRegistryCredential(configuration, origin)));
             services.AddSingleton<IProviderPackService, ProviderPackService>();
         }
@@ -107,9 +108,9 @@ public static class CliComposition
         return new System.Net.NetworkCredential(userName, token);
     }
 
-    private static Task<ProviderPackCatalog> CreateTrustedCatalog(IConfiguration configuration, HttpClient httpClient, ProviderPackStore store)
+    private static Task<ConnectorArtifactCatalog> CreateTrustedCatalog(IConfiguration configuration, HttpClient httpClient, ProviderPackStore store)
     {
-        ProviderPackCatalog? official = null;
+        ConnectorArtifactCatalog? official = null;
         if (configuration.GetValue("ProviderPacks:OfficialEnabled", true))
         {
             try { official = CreateProviderPackCatalog(configuration); }
@@ -117,21 +118,21 @@ public static class CliComposition
                 or System.Text.Json.JsonException or ArgumentException or ConnectorOperationException)
             {
                 // An explicitly configured snapshot never falls back to a different catalog.
-                official = new ProviderPackCatalog([])
+                official = new(new ProviderPackCatalog([])
                 {
                     Diagnostics = exception is ConnectorArtifactCatalogException artifactError
                         ? [new("connector-artifact-source-invalid", artifactError.Message)]
                         : [new("connector-source-unavailable", "Catalog source 'official' could not be loaded or verified.")],
-                };
+                });
             }
         }
         return new TrustedConnectorCatalogs(httpClient, Path.Combine(store.RootPath, "catalog-revisions"))
-            .LoadAsync(ReadCatalogSources(configuration), official);
+            .LoadArtifactCatalogAsync(ReadCatalogSources(configuration), official);
     }
 
-    private static ProviderPackCatalog CreateProviderPackCatalog(IConfiguration configuration)
+    private static ConnectorArtifactCatalog CreateProviderPackCatalog(IConfiguration configuration)
     {
-        var entries = new List<ConnectorDefinition>();
+        ConnectorArtifactCatalog? snapshot = null;
         var configuredPath = configuration["ProviderPacks:CatalogPath"];
         var catalogPath = Path.GetFullPath(GetCatalogPath(configuredPath));
         if (!string.IsNullOrWhiteSpace(configuredPath) && !File.Exists(catalogPath))
@@ -139,13 +140,13 @@ public static class CliComposition
         if (File.Exists(catalogPath))
         {
             using var stream = File.OpenRead(catalogPath);
-            entries.AddRange(ConnectorArtifactCatalog.Read(stream).Entries);
+            snapshot = ConnectorArtifactCatalog.Read(stream);
         }
 
-        entries.AddRange(ReadConfiguredEntries(configuration));
-        return entries.Count == 0 && !File.Exists(catalogPath)
-            ? BundledProviderCatalog.Create()
-            : new(entries);
+        var configured = ReadConfiguredEntries(configuration).ToArray();
+        if (snapshot is null && configured.Length == 0)
+            return new(BundledProviderCatalog.Create());
+        return snapshot is null ? new(new ProviderPackCatalog(configured)) : snapshot.WithAdditionalEntries(configured);
     }
 
     private static IEnumerable<ConnectorCatalogSource> ReadCatalogSources(IConfiguration configuration)

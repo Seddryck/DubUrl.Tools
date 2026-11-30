@@ -25,6 +25,9 @@ public interface IProviderPackService
     IReadOnlyList<ProviderPackDiagnostic> CatalogDiagnostics => [];
     IReadOnlyList<CliProviderPack> List();
     Task<CliProviderPack> InstallAsync(string connector, CancellationToken cancellationToken);
+    Task<CliProviderPack> InstallFromSourceAsync(string connector, string artifactSource, CancellationToken cancellationToken)
+        => throw new ProviderPackCommandException("connector-artifact-source-unknown", "This connector service does not define named artifact sources.",
+            CliExitCodes.ProviderOperationFailed);
     Task<CliProviderPack> InstallOfflineAsync(string connector, string archivePath, CancellationToken cancellationToken);
     string Uninstall(string connector);
 }
@@ -41,6 +44,12 @@ public sealed class ProviderPackService(IConnectorService connectors) : IProvide
     public async Task<CliProviderPack> InstallAsync(string connector, CancellationToken cancellationToken)
     {
         try { return ToCliPack(await connectors.InstallAsync(connector, cancellationToken).ConfigureAwait(false)); }
+        catch (ConnectorOperationException exception) { throw ToCommandException(exception); }
+    }
+
+    public async Task<CliProviderPack> InstallFromSourceAsync(string connector, string artifactSource, CancellationToken cancellationToken)
+    {
+        try { return ToCliPack(await connectors.InstallFromSourceAsync(connector, artifactSource, cancellationToken).ConfigureAwait(false)); }
         catch (ConnectorOperationException exception) { throw ToCommandException(exception); }
     }
 

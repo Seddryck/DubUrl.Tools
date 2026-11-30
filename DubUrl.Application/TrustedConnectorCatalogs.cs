@@ -40,6 +40,12 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
         IEnumerable<ConnectorCatalogSource> sources,
         ProviderPackCatalog? official = null,
         CancellationToken cancellationToken = default)
+        => (await LoadArtifactCatalogAsync(sources, official is null ? null : new(official), cancellationToken).ConfigureAwait(false)).Packs;
+
+    public async Task<ConnectorArtifactCatalog> LoadArtifactCatalogAsync(
+        IEnumerable<ConnectorCatalogSource> sources,
+        ConnectorArtifactCatalog? official = null,
+        CancellationToken cancellationToken = default)
     {
         var ordered = sources.OrderBy(source => source.Id, StringComparer.Ordinal).ToArray();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "official" };
@@ -48,12 +54,14 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
                 throw new ConnectorOperationException("connector-source-invalid", "Catalog source IDs must be unique simple names; 'official' is reserved.");
 
         var entries = new List<ConnectorDefinition>();
+        var choices = new List<KeyValuePair<string, ConnectorArtifactCatalog.ArtifactChoices>>();
         var diagnostics = new List<ProviderPackDiagnostic>();
         var signed = new List<PendingCatalog>();
         if (official is not null)
         {
-            diagnostics.AddRange(official.Diagnostics);
-            entries.AddRange(official.Entries.Select(entry => entry with
+            diagnostics.AddRange(official.Packs.Diagnostics);
+            choices.AddRange(official.Choices);
+            entries.AddRange(official.Packs.Entries.Select(entry => entry with
             {
                 CatalogProvenance = new("official", entry.Provider, entry.Version, null, entry.Sha256) { TrustMode = "distribution" },
             }));
@@ -64,6 +72,7 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
             {
                 var loaded = await LoadSourceAsync(source, cancellationToken).ConfigureAwait(false);
                 entries.AddRange(loaded.Entries);
+                choices.AddRange(loaded.Choices);
                 if (loaded.Signed is not null) signed.Add(loaded.Signed);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -79,11 +88,14 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
         // Never advance a high-water mark for a malformed catalog or an ambiguous merge.
         // The store compares and publishes under a cross-process lock. A concurrent newer load wins.
         await AcceptRevisionsAsync(signed, entries, diagnostics, cancellationToken).ConfigureAwait(false);
-        return new ProviderPackCatalog(entries.OrderBy(entry => entry.Provider, StringComparer.Ordinal)) { Diagnostics = diagnostics };
+        var remainingIds = entries.Select(entry => entry.Provider).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var packs = new ProviderPackCatalog(entries.OrderBy(entry => entry.Provider, StringComparer.Ordinal)) { Diagnostics = diagnostics };
+        return new(packs, choices.Where(choice => remainingIds.Contains(choice.Key)));
     }
 
     private sealed record PendingCatalog(ConnectorCatalogSource Source, ConnectorCatalogSignature Signature, string PayloadSha256);
-    private sealed record LoadedCatalog(ConnectorDefinition[] Entries, PendingCatalog? Signed);
+    private sealed record LoadedCatalog(ConnectorDefinition[] Entries,
+        IEnumerable<KeyValuePair<string, ConnectorArtifactCatalog.ArtifactChoices>> Choices, PendingCatalog? Signed);
 
     private async Task<LoadedCatalog> LoadSourceAsync(ConnectorCatalogSource source, CancellationToken cancellationToken)
     {
@@ -101,12 +113,12 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
         using var stream = new MemoryStream(bytes);
         // Ignore provenance claimed by the document: only the configured source establishes trust.
         var catalog = ConnectorArtifactCatalog.Read(stream);
-        ValidateConnectorNames(catalog);
+        ValidateConnectorNames(catalog.Packs);
         var payloadDigest = signature is null ? null
             : Convert.ToHexString(SHA256.HashData(signature.Payload(bytes))).ToLowerInvariant();
         if (signature is not null)
             await _revisions.CheckAsync(source.Id, signature.Revision, payloadDigest!, cancellationToken).ConfigureAwait(false);
-        var entries = catalog.Entries.Select(entry => entry with
+        var entries = catalog.Packs.Entries.Select(entry => entry with
         {
             CatalogProvenance = new(source.Id, entry.Provider, entry.Version, digest, entry.Sha256)
             {
@@ -116,7 +128,7 @@ public sealed class TrustedConnectorCatalogs(HttpClient httpClient, string? revi
                 CatalogRevision = signature?.Revision,
             },
         }).ToArray();
-        return new(entries, signature is null ? null : new(source, signature, payloadDigest!));
+        return new(entries, catalog.Choices, signature is null ? null : new(source, signature, payloadDigest!));
     }
 
     private static void ValidateConnectorNames(ProviderPackCatalog catalog)

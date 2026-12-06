@@ -70,7 +70,7 @@ public class SharedConnectionOptionsTests
         Assert.That(console.Output.ToString(), Does.Contain("CREATE TABLE"));
     }
 
-    [TestCase("connection", "check"), TestCase("schema", "deploy"), TestCase("schema", "inspect")]
+    [TestCase("connection", "check"), TestCase("schema", "deploy"), TestCase("schema", "inspect"), TestCase("sql", "execute")]
     public async Task HelpAdvertisesAllSharedOptionsWithoutConnection(string group, string command)
     {
         var console = new ConsoleStub();

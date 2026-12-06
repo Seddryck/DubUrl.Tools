@@ -66,6 +66,11 @@ public static class CliHost
             services.GetRequiredService<ICliConsole>().Error.WriteLine("Invalid schema inspection arguments. Run 'duburl schema inspect --help' for usage.");
             return true;
         }
+        if (args is ["sql", "execute", ..])
+        {
+            services.GetRequiredService<ICliConsole>().Error.WriteLine("Invalid SQL execution arguments. Run 'duburl sql execute --help' for usage.");
+            return true;
+        }
         if (args.Any(argument => CliConnectionOptions.Names.Contains(argument.Split('=')[0])))
         {
             services.GetRequiredService<ICliConsole>().Error.WriteLine("Invalid connection configuration options. Use --help for supported flags and duration syntax; supplied values are not echoed.");

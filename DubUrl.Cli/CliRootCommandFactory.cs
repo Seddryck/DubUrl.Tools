@@ -17,8 +17,9 @@ internal static class CliRootCommandFactory
     public static RootCommand Create(IServiceProvider services, CancellationToken cancellationToken)
     {
         var console = services.GetRequiredService<ICliConsole>();
-        var root = new RootCommand("Check database connections; inspect, validate, render, and deploy schemas.");
+        var root = new RootCommand("Check database connections, work with schemas, and execute SQL files.");
         root.Subcommands.Add(SchemaCommand.Create(services, cancellationToken));
+        root.Subcommands.Add(SqlExecuteCommand.Create(services));
         root.Subcommands.Add(CredentialCommand.Create(services, cancellationToken));
         root.Subcommands.Add(ConnectorCommand.Create(services, cancellationToken));
         root.Subcommands.Add(ConnectorCatalogCommand.Create(services, cancellationToken));

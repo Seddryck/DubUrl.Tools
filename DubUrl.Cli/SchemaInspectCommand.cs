@@ -55,7 +55,7 @@ internal static partial class SchemaCommand
             };
             if (result.GetValue(basic))
                 options = options with { Features = [SchemaFeature.Tables, SchemaFeature.Columns, SchemaFeature.PrimaryKeys, SchemaFeature.ForeignKeys] };
-            var value = directUrl ?? ResolveConnection(services, name, variable);
+            var value = directUrl ?? CliConnectionSelection.Resolve(services, name, variable);
             if (!ConnectionUri.TryParse(value, out _))
                 throw new CliInputException("The selected connection URL is invalid.");
             var target = authentication.Configure(services, result, value);

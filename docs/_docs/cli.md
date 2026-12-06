@@ -64,6 +64,17 @@ duburl schema deploy .\schema.yaml --connection-env DUBURL_PRODUCTION_URL
 
 `--dry-run` returns the exact rendered SQL without opening a connection. Dropping existing objects requires `--drop-existing`; non-interactive execution additionally requires `--yes`.
 
+## Execute a SQL file
+
+```powershell
+duburl sql execute .\sensor-points.sql --connection-env DUBURL_DATABASE_URL
+duburl sql execute .\sensor-points.sql --connection demo
+```
+
+Select one connection using the same options as `schema deploy`. The command sends the file contents to the selected provider as a single command. The provider determines which statements and batches it supports. Failures return a nonzero exit code and write diagnostics to standard error.
+
+If a DuckDB view references CSV files by relative path, run the command from the project directory those paths are relative to.
+
 ## Automation
 
 See [Automate schema deployment]({{ '/docs/automate-schemas/' | relative_url }}) for CI and Python examples.

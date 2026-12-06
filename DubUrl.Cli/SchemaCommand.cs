@@ -359,5 +359,4 @@ internal static partial class SchemaCommand
 
     private static string Redact(string message, string secret)
         => string.IsNullOrEmpty(secret) ? message : message.Replace(secret, "[redacted]", StringComparison.Ordinal);
-
 }

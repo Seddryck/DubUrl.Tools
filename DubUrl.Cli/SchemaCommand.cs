@@ -5,7 +5,6 @@ using DubUrl.Mapping;
 using DubUrl.Querying.Dialects;
 using DubUrl.Schema;
 using DubUrl.Schema.Documents;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DubUrl.Cli;
@@ -83,8 +82,6 @@ internal static partial class SchemaCommand
         var input = CreateInputArgument();
         var inputFormat = CreateInputFormatOption();
         var outputFormat = CreateOutputFormatOption();
-        var connection = new Option<string?>("--connection") { Description = "Named connection from configuration." };
-        var connectionEnvironment = new Option<string?>("--connection-env") { Description = "Name of an environment variable containing the connection URL." };
         var dryRun = new Option<bool>("--dry-run") { Description = "Print the exact SQL without opening a connection." };
         var dropExisting = new Option<bool>("--drop-existing") { Description = "Drop existing objects before creation." };
         var yes = new Option<bool>("--yes") { Description = "Confirm destructive deployment in non-interactive use." };
@@ -93,8 +90,7 @@ internal static partial class SchemaCommand
         command.Arguments.Add(input);
         command.Options.Add(inputFormat);
         command.Options.Add(outputFormat);
-        command.Options.Add(connection);
-        command.Options.Add(connectionEnvironment);
+        var connection = new CliConnectionSelection(command);
         command.Options.Add(dryRun);
         command.Options.Add(dropExisting);
         command.Options.Add(yes);
@@ -105,8 +101,7 @@ internal static partial class SchemaCommand
                 result.GetValue(input)!,
                 result.GetValue(inputFormat),
                 result.GetValue(outputFormat),
-                result.GetValue(connection),
-                result.GetValue(connectionEnvironment),
+                connection,
                 result.GetValue(dryRun),
                 result.GetValue(dropExisting),
                 result.GetValue(yes),
@@ -120,8 +115,7 @@ internal static partial class SchemaCommand
         string input,
         string? inputFormat,
         string? outputFormat,
-        string? connectionName,
-        string? connectionEnvironment,
+        CliConnectionSelection connection,
         bool dryRun,
         bool dropExisting,
         bool confirmed,
@@ -131,10 +125,7 @@ internal static partial class SchemaCommand
         using var authenticationLifetime = authentication;
         cancellationToken.ThrowIfCancellationRequested();
         var json = IsJson(outputFormat);
-        if (string.IsNullOrWhiteSpace(connectionName) == string.IsNullOrWhiteSpace(connectionEnvironment))
-            throw new CliInputException("Specify exactly one of --connection or --connection-env.");
-
-        var connectionUrl = ResolveConnection(services, connectionName, connectionEnvironment);
+        var connectionUrl = connection.Resolve(services, parsed);
         var target = authentication.Configure(services, parsed, connectionUrl);
         var document = ReadDocument(services, input, inputFormat);
         var creationOptions = dropExisting ? SchemaCreationOptions.DropIfExists : SchemaCreationOptions.None;
@@ -263,22 +254,6 @@ internal static partial class SchemaCommand
         return SchemaDocumentReader.GetFormat(input);
     }
 
-    private static string ResolveConnection(IServiceProvider services, string? name, string? environmentName)
-    {
-        if (!string.IsNullOrWhiteSpace(environmentName))
-        {
-            var environmentValue = Environment.GetEnvironmentVariable(environmentName);
-            return !string.IsNullOrWhiteSpace(environmentValue)
-                ? environmentValue
-                : throw new CliInputException("The selected connection environment variable is unset or empty.");
-        }
-
-        var configuration = services.GetRequiredService<IConfiguration>();
-        return configuration[$"ConnectionStrings:{name}"] is { Length: > 0 } configuredValue
-            ? configuredValue
-            : throw new CliInputException("The selected named connection was not found in configuration.");
-    }
-
     private static void WriteValidationResult(IServiceProvider services, SchemaValidationResult result, bool json)
     {
         var console = services.GetRequiredService<ICliConsole>();
@@ -384,6 +359,4 @@ internal static partial class SchemaCommand
 
     private static string Redact(string message, string secret)
         => string.IsNullOrEmpty(secret) ? message : message.Replace(secret, "[redacted]", StringComparison.Ordinal);
-
-    private sealed class CliInputException(string message) : Exception(message);
 }

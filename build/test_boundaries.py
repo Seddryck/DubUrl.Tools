@@ -20,7 +20,7 @@ class Boundaries(unittest.TestCase):
                 self.assertTrue(target.is_relative_to(ROOT), str(project))
                 self.assertTrue(target.is_file(), str(target))
 
-    def test_library_package_dependencies_are_pinned(self):
+    def test_library_dependency_minimums_and_tool_pins(self):
         for project in ROOT.rglob("*.csproj"):
             if any(p in project.relative_to(ROOT).parts for p in ("obj", "bin", ".artifacts", ".worktrees")):
                 continue
@@ -35,6 +35,8 @@ class Boundaries(unittest.TestCase):
                         version = "[$(SchemaPackageVersion)]"
                     else:
                         version = "[$(DubUrlLibraryVersion)]"
+                    if project == ROOT / "DubUrl.Application/DubUrl.Application.csproj":
+                        version = version.strip("[]")
                     self.assertEqual(ref.attrib["Version"], version, str(project))
 
     def test_job_dependencies_exist(self):

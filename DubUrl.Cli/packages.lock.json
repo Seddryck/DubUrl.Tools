@@ -818,9 +818,9 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, 0.70.2]",
-          "DubUrl.Schema": "[0.111.0, 0.111.0]",
-          "DubUrl.Schema.Documents": "[0.111.0, 0.111.0]"
+          "DubUrl": "[0.70.2, )",
+          "DubUrl.Schema": "[0.111.0, )",
+          "DubUrl.Schema.Documents": "[0.111.0, )"
         }
       }
     },
@@ -2085,9 +2085,9 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, 0.70.2]",
-          "DubUrl.Schema": "[0.111.0, 0.111.0]",
-          "DubUrl.Schema.Documents": "[0.111.0, 0.111.0]"
+          "DubUrl": "[0.70.2, )",
+          "DubUrl.Schema": "[0.111.0, )",
+          "DubUrl.Schema.Documents": "[0.111.0, )"
         }
       }
     },
@@ -3394,9 +3394,9 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, 0.70.2]",
-          "DubUrl.Schema": "[0.111.0, 0.111.0]",
-          "DubUrl.Schema.Documents": "[0.111.0, 0.111.0]"
+          "DubUrl": "[0.70.2, )",
+          "DubUrl.Schema": "[0.111.0, )",
+          "DubUrl.Schema.Documents": "[0.111.0, )"
         }
       }
     },

@@ -10,12 +10,11 @@
       },
       "DubUrl": {
         "type": "Direct",
-        "requested": "[0.70.2, 0.70.2]",
-        "resolved": "0.70.2",
-        "contentHash": "1aDS2pIqWi4VJZO0dD+YYZuDrAZ/qoH1M5YLIq21sw5PZ+RyXe2zdrFKIbmZny6DUCvHYb0La+GyTTenGHN/0w==",
+        "requested": "[0.89.2, 0.89.2]",
+        "resolved": "0.89.2",
+        "contentHash": "NxyJKN54Jz11DgvC0WoJMjrHwf64GDjt5LTaX7SEgQUpWpebpSozO4r3tqzZNiSx5VfRzkbVVulheDrYTcIoRw==",
         "dependencies": {
-          "Didot.Core": "0.34.0",
-          "DubUrl.Parser": "0.70.2"
+          "DubUrl.MicroOrm": "0.89.2"
         }
       },
       "DubUrl.Provider.Access": {
@@ -329,10 +328,26 @@
         "resolved": "2.3.197",
         "contentHash": "QaJHansb139SUSPTle0i81RyCi608kWFFH4HzDEz8c9JCqJ0rXM6cjqPXTLSQNtlNgFDZ8gSsgxwFMB93P669Q=="
       },
+      "DubUrl.Core": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "5hVrgtIBvqzkbjSysQYK6cMs6QKFzHoP8j/hcAKhdy9OpcCH74Y7GinEkm5tSqPNrLGmWsNNToVySm0KfQJhzg==",
+        "dependencies": {
+          "DubUrl.Parser": "0.89.2"
+        }
+      },
+      "DubUrl.MicroOrm": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "f3YlSuyls3m0xZxYNr7etCl8BZuoJXCNBpyHdiZF+e8gtrrpJVy9GDfS4F3iJdw0fqfvMD2BoTn5kffAqES8ww==",
+        "dependencies": {
+          "DubUrl.Querying": "0.89.2"
+        }
+      },
       "DubUrl.Parser": {
         "type": "Transitive",
-        "resolved": "0.70.2",
-        "contentHash": "Y5q9czd1bsKbfDxE2IROXRaVNl1JEn6K98RfbsNZCQR2wFC+HgFmgPeCYOD+q2ADgOXzX0Dh0kyHeCJ+eHFHuQ==",
+        "resolved": "0.89.2",
+        "contentHash": "ybI0R0eKlQPGtCWKBHE8+Mf2z2p3F3rK5gWBGN+02N+wPazwbjA1eGgdBMv7gVNgz8Z9Nfz0eYTRnpc9tuLKlw==",
         "dependencies": {
           "SqlParserCS": "0.6.5"
         }
@@ -353,6 +368,15 @@
         "dependencies": {
           "DubUrl": "0.70.2",
           "DubUrl.Schema": "0.111.0"
+        }
+      },
+      "DubUrl.Querying": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "7mh8MKq6M1GFc/Cs0UDia3eqlrK4LrxHnl73AQSqDWwK9LtTTCmaPMqCTpvZ2NT5qTAfNMNrlYR+aej3Ls3lRg==",
+        "dependencies": {
+          "Didot.Core": "0.34.0",
+          "DubUrl.Core": "0.89.2"
         }
       },
       "DubUrl.Schema": {
@@ -808,7 +832,7 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, )",
+          "DubUrl": "[0.89.2, )",
           "DubUrl.Schema": "[0.111.0, )",
           "DubUrl.Schema.Documents": "[0.111.0, )"
         }
@@ -1081,12 +1105,11 @@
       },
       "DubUrl": {
         "type": "Direct",
-        "requested": "[0.70.2, 0.70.2]",
-        "resolved": "0.70.2",
-        "contentHash": "1aDS2pIqWi4VJZO0dD+YYZuDrAZ/qoH1M5YLIq21sw5PZ+RyXe2zdrFKIbmZny6DUCvHYb0La+GyTTenGHN/0w==",
+        "requested": "[0.89.2, 0.89.2]",
+        "resolved": "0.89.2",
+        "contentHash": "NxyJKN54Jz11DgvC0WoJMjrHwf64GDjt5LTaX7SEgQUpWpebpSozO4r3tqzZNiSx5VfRzkbVVulheDrYTcIoRw==",
         "dependencies": {
-          "Didot.Core": "0.34.0",
-          "DubUrl.Parser": "0.70.2"
+          "DubUrl.MicroOrm": "0.89.2"
         }
       },
       "DubUrl.Provider.Access": {
@@ -1407,10 +1430,26 @@
         "resolved": "2.3.197",
         "contentHash": "QaJHansb139SUSPTle0i81RyCi608kWFFH4HzDEz8c9JCqJ0rXM6cjqPXTLSQNtlNgFDZ8gSsgxwFMB93P669Q=="
       },
+      "DubUrl.Core": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "5hVrgtIBvqzkbjSysQYK6cMs6QKFzHoP8j/hcAKhdy9OpcCH74Y7GinEkm5tSqPNrLGmWsNNToVySm0KfQJhzg==",
+        "dependencies": {
+          "DubUrl.Parser": "0.89.2"
+        }
+      },
+      "DubUrl.MicroOrm": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "f3YlSuyls3m0xZxYNr7etCl8BZuoJXCNBpyHdiZF+e8gtrrpJVy9GDfS4F3iJdw0fqfvMD2BoTn5kffAqES8ww==",
+        "dependencies": {
+          "DubUrl.Querying": "0.89.2"
+        }
+      },
       "DubUrl.Parser": {
         "type": "Transitive",
-        "resolved": "0.70.2",
-        "contentHash": "Y5q9czd1bsKbfDxE2IROXRaVNl1JEn6K98RfbsNZCQR2wFC+HgFmgPeCYOD+q2ADgOXzX0Dh0kyHeCJ+eHFHuQ==",
+        "resolved": "0.89.2",
+        "contentHash": "ybI0R0eKlQPGtCWKBHE8+Mf2z2p3F3rK5gWBGN+02N+wPazwbjA1eGgdBMv7gVNgz8Z9Nfz0eYTRnpc9tuLKlw==",
         "dependencies": {
           "SqlParserCS": "0.6.5"
         }
@@ -1431,6 +1470,15 @@
         "dependencies": {
           "DubUrl": "0.70.2",
           "DubUrl.Schema": "0.111.0"
+        }
+      },
+      "DubUrl.Querying": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "7mh8MKq6M1GFc/Cs0UDia3eqlrK4LrxHnl73AQSqDWwK9LtTTCmaPMqCTpvZ2NT5qTAfNMNrlYR+aej3Ls3lRg==",
+        "dependencies": {
+          "Didot.Core": "0.34.0",
+          "DubUrl.Core": "0.89.2"
         }
       },
       "DubUrl.Schema": {
@@ -1920,7 +1968,7 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, )",
+          "DubUrl": "[0.89.2, )",
           "DubUrl.Schema": "[0.111.0, )",
           "DubUrl.Schema.Documents": "[0.111.0, )"
         }
@@ -2247,12 +2295,11 @@
       },
       "DubUrl": {
         "type": "Direct",
-        "requested": "[0.70.2, 0.70.2]",
-        "resolved": "0.70.2",
-        "contentHash": "1aDS2pIqWi4VJZO0dD+YYZuDrAZ/qoH1M5YLIq21sw5PZ+RyXe2zdrFKIbmZny6DUCvHYb0La+GyTTenGHN/0w==",
+        "requested": "[0.89.2, 0.89.2]",
+        "resolved": "0.89.2",
+        "contentHash": "NxyJKN54Jz11DgvC0WoJMjrHwf64GDjt5LTaX7SEgQUpWpebpSozO4r3tqzZNiSx5VfRzkbVVulheDrYTcIoRw==",
         "dependencies": {
-          "Didot.Core": "0.34.0",
-          "DubUrl.Parser": "0.70.2"
+          "DubUrl.MicroOrm": "0.89.2"
         }
       },
       "DubUrl.Provider.Access": {
@@ -2567,10 +2614,26 @@
         "resolved": "2.3.197",
         "contentHash": "QaJHansb139SUSPTle0i81RyCi608kWFFH4HzDEz8c9JCqJ0rXM6cjqPXTLSQNtlNgFDZ8gSsgxwFMB93P669Q=="
       },
+      "DubUrl.Core": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "5hVrgtIBvqzkbjSysQYK6cMs6QKFzHoP8j/hcAKhdy9OpcCH74Y7GinEkm5tSqPNrLGmWsNNToVySm0KfQJhzg==",
+        "dependencies": {
+          "DubUrl.Parser": "0.89.2"
+        }
+      },
+      "DubUrl.MicroOrm": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "f3YlSuyls3m0xZxYNr7etCl8BZuoJXCNBpyHdiZF+e8gtrrpJVy9GDfS4F3iJdw0fqfvMD2BoTn5kffAqES8ww==",
+        "dependencies": {
+          "DubUrl.Querying": "0.89.2"
+        }
+      },
       "DubUrl.Parser": {
         "type": "Transitive",
-        "resolved": "0.70.2",
-        "contentHash": "Y5q9czd1bsKbfDxE2IROXRaVNl1JEn6K98RfbsNZCQR2wFC+HgFmgPeCYOD+q2ADgOXzX0Dh0kyHeCJ+eHFHuQ==",
+        "resolved": "0.89.2",
+        "contentHash": "ybI0R0eKlQPGtCWKBHE8+Mf2z2p3F3rK5gWBGN+02N+wPazwbjA1eGgdBMv7gVNgz8Z9Nfz0eYTRnpc9tuLKlw==",
         "dependencies": {
           "SqlParserCS": "0.6.5"
         }
@@ -2591,6 +2654,15 @@
         "dependencies": {
           "DubUrl": "0.70.2",
           "DubUrl.Schema": "0.111.0"
+        }
+      },
+      "DubUrl.Querying": {
+        "type": "Transitive",
+        "resolved": "0.89.2",
+        "contentHash": "7mh8MKq6M1GFc/Cs0UDia3eqlrK4LrxHnl73AQSqDWwK9LtTTCmaPMqCTpvZ2NT5qTAfNMNrlYR+aej3Ls3lRg==",
+        "dependencies": {
+          "Didot.Core": "0.34.0",
+          "DubUrl.Core": "0.89.2"
         }
       },
       "DubUrl.Schema": {
@@ -3065,7 +3137,7 @@
       "duburl.application": {
         "type": "Project",
         "dependencies": {
-          "DubUrl": "[0.70.2, )",
+          "DubUrl": "[0.89.2, )",
           "DubUrl.Schema": "[0.111.0, )",
           "DubUrl.Schema.Documents": "[0.111.0, )"
         }

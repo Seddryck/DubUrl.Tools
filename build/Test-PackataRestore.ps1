@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$CoreVersion,
     [Parameter(Mandatory)][string]$PackageDirectory,
     [Parameter(Mandatory)][string]$PackataDirectory
 )
@@ -53,5 +54,5 @@ $feedPath = [Security.SecurityElement]::Escape($packageDirectory)
 "@ | Set-Content -LiteralPath $nugetConfig -Encoding utf8
 
 $packages = Join-Path $restoreDirectory 'packages'
-dotnet restore (Join-Path $packataDirectory 'src/Packata.ResourceReaders.Database/Packata.ResourceReaders.Database.csproj') --configfile $nugetConfig --packages $packages -warnaserror:NU1608
+dotnet restore (Join-Path $packataDirectory 'src/Packata.ResourceReaders.Database/Packata.ResourceReaders.Database.csproj') --configfile $nugetConfig --packages $packages -p:DubUrlCoreVersion=$CoreVersion -warnaserror:NU1608
 if ($LASTEXITCODE -ne 0) { throw 'Packata restore against the packed Application library failed.' }

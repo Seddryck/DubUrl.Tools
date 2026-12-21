@@ -800,7 +800,7 @@ jobs:
     - uses: actions/checkout@v7
       with:
         repository: Seddryck/Packata
-        # Packata uses DubUrl 0.85.0 and Schema 0.116.0 at this revision.
+        # Align the pinned Packata fixture with the Core version used by Application.
         ref: 87d2307cd61b88194c1358fea0029058c534a4f6
         path: .artifacts/packata
         persist-credentials: false
@@ -814,7 +814,8 @@ jobs:
     - name: Restore Packata with the local package
       env:
         PACKAGE_VERSION: ${{ needs.version.outputs.semver }}
-      run: ./build/Test-PackataRestore.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory .artifacts/nuget -PackataDirectory .artifacts/packata
+        CORE_VERSION: ${{ needs.version.outputs.duburl }}
+      run: ./build/Test-PackataRestore.ps1 -Version $env:PACKAGE_VERSION -CoreVersion $env:CORE_VERSION -PackageDirectory .artifacts/nuget -PackataDirectory .artifacts/packata
   validate-release-assets:
     needs:
     - version
